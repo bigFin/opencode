@@ -8,6 +8,8 @@ import {
   type ExternalSessionScope,
   type OpenCodeClient,
 } from "@opencode/client"
+import { Session } from "@opencode/schema/session"
+import { Schema } from "effect"
 import path from "node:path"
 import type { ExternalOpenFailure, ExternalSessionSource } from "./dialog-external-session-list"
 
@@ -23,6 +25,8 @@ type Catalog =
   | { type: "ready"; source: ExternalSessionSource }
   | { type: "empty" | "invalid-catalog" }
   | ExternalOpenFailure
+
+const isSessionID = Schema.is(Session.ID)
 
 // The DTO does not carry a server identity. Compare the originating SDK instance
 // as well as the Location, before dispatch and after either outcome.
@@ -96,7 +100,7 @@ export async function loadExternalSessionCatalog(
               !matchingScope(response?.location, context) ||
               binding?.adapterID !== target.harnessID ||
               binding.externalSessionID !== target.externalID ||
-              !nonblank(binding.sessionID) ||
+              !isSessionID(binding.sessionID) ||
               binding.readOnly !== true ||
               binding.history !== "unavailable"
             )

@@ -26,7 +26,8 @@ import { useToast } from "../ui/toast"
 import { TerminalPane } from "./terminal-pane"
 import { PanelHost } from "./panel-host"
 
-export function SessionFrame(props: { sessionID: string; verticalTabsWidth: number }) {
+export function SessionFrame(props: { sessionID: string; verticalTabsWidth: number; canMutate?: () => boolean }) {
+  const canMutate = props.canMutate
   const sessions = useSessionTerminals()
   const prompt = usePromptRef()
   const config = useConfig()
@@ -287,6 +288,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
         <InteractivityProvider enabled={activePane() === "session" && !fullscreen()}>
           <Session
             scrollRef={(value) => (sessionScroll = value)}
+            canMutate={canMutate}
             verticalTabsWidth={props.verticalTabsWidth}
             promptMuted={activePane() !== "session"}
             sidebarVisible={rightPane() === "sidebar"}

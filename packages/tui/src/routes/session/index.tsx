@@ -163,6 +163,7 @@ const TRANSCRIPT_BACKFILL_CHUNK = 60
 
 export function Session(props: {
   scrollRef?: (scroll: ScrollBoxRenderable | undefined) => void
+  canMutate?: () => boolean
   verticalTabsWidth: number
   promptMuted?: boolean
   sidebarVisible: boolean
@@ -834,6 +835,7 @@ export function Session(props: {
   const runPendingAction = createSingleFlight<string>()
   // Uses the captured sessionID: after an await, route.sessionID may already name another tab, or none.
   const requestPending = async (action: PendingAction, inboxID: string, failureLabel?: string) => {
+    if (props.canMutate?.() === false) return false
     const request =
       action === "steer"
         ? client.api.session.inbox.update({ sessionID, inboxID, delivery: "steer" })
@@ -1883,6 +1885,7 @@ export function Session(props: {
                   {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
                   <Prompt
                     visible={!findOpen()}
+                    canMutate={props.canMutate}
                     ref={bind}
                     muted={props.promptMuted}
                     onSubmit={() => {

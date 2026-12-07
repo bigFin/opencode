@@ -66,6 +66,31 @@ export function createEventStream() {
 
 export type FetchHandler = (url: URL, request: Request) => Response | undefined | Promise<Response | undefined>
 
+export const sessionReadOnlyProjection = {
+  paths: {
+    "/api/session/{sessionID}": {
+      get: {
+        responses: {
+          "200": {
+            content: {
+              "application/json": {
+                schema: { properties: { data: { $ref: "#/components/schemas/Session.ReadInfo" } } },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      "Session.ReadInfo": {
+        properties: { experimental: { required: ["readOnly"], properties: { readOnly: { enum: [true] } } } },
+      },
+    },
+  },
+}
+
 export function createFetch(override?: FetchHandler, events?: ReturnType<typeof createEventStream>) {
   const session = [] as URL[]
   async function fetch(input: RequestInfo | URL, init?: RequestInit) {
@@ -75,6 +100,7 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     const overridden = await override?.(url, request)
     if (overridden) return overridden
     if (url.pathname === "/api/event" && events) return events.v2()
+    if (url.pathname === "/openapi.json") return json(sessionReadOnlyProjection)
 
     if (
       [

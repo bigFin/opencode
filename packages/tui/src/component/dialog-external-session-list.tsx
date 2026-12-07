@@ -8,12 +8,11 @@ type Scope = { server: string; project: string }
 type Harness = { id: string; label: string; canList: boolean }
 type Session = { id: string; title?: string; updated?: string }
 type Target = Scope & { harnessID: string; externalID: string }
-type Binding = Target & { sessionID: string; history: "available" | "unavailable" }
+export type ExternalSessionBinding = Target & { sessionID: string; history: "available" | "unavailable" }
 export type ExternalOpenFailure = { type: keyof typeof openErrors }
-type OpenResult = { type: "opened"; binding: Binding } | ExternalOpenFailure
+type OpenResult = { type: "opened"; binding: ExternalSessionBinding } | ExternalOpenFailure
 
-// The picker only verifies and displays a binding. Do not enable it in production
-// until session reads and the session view can enforce persisted read-only status.
+// The caller can adopt the verified binding, or leave it in the picker.
 // Replace the source object when its server, project or capability changes.
 export type ExternalSessionSource = {
   scope: Scope
@@ -25,7 +24,10 @@ export type ExternalSessionSource = {
   open(request: Target, signal: AbortSignal): Promise<OpenResult>
 }
 
-export function DialogExternalSessionList(props: { source: ExternalSessionSource }) {
+export function DialogExternalSessionList(props: {
+  source: ExternalSessionSource
+  onOpen?: (binding: ExternalSessionBinding, harness: string) => void
+}) {
   const theme = useTheme().surface("dialog")
   const [harness, setHarness] = createSignal<Harness>()
 
@@ -56,14 +58,24 @@ export function DialogExternalSessionList(props: { source: ExternalSessionSource
         }
       >
         {(harness) => (
-          <DialogHarnessSessions source={props.source} harness={harness} onBack={() => setHarness(undefined)} />
+          <DialogHarnessSessions
+            source={props.source}
+            harness={harness}
+            onBack={() => setHarness(undefined)}
+            onOpen={props.onOpen}
+          />
         )}
       </Show>
     </>
   )
 }
 
-function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: Harness; onBack: () => void }) {
+function DialogHarnessSessions(props: {
+  source: ExternalSessionSource
+  harness: Harness
+  onBack: () => void
+  onOpen?: (binding: ExternalSessionBinding, harness: string) => void
+}) {
   const [sessions, setSessions] = createSignal<Session[]>([])
   const [next, setNext] = createSignal<string>()
   const [listing, setListing] = createSignal(false)
@@ -75,7 +87,7 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
   const [target, setTarget] = createSignal<string>()
   const [opening, setOpening] = createSignal(false)
   const [openError, setOpenError] = createSignal<string>()
-  const [binding, setBinding] = createSignal<Binding>()
+  const [binding, setBinding] = createSignal<ExternalSessionBinding>()
   const requests = new AbortController()
   const signal = requests.signal
   const canList = () => props.harness.canList && props.source.list !== undefined
@@ -133,6 +145,7 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
         return
       }
       setBinding(value)
+      props.onOpen?.(value, props.harness.label)
     } catch {
       if (!signal.aborted) setOpenError(openErrors.unknown)
     } finally {

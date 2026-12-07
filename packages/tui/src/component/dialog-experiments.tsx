@@ -42,6 +42,12 @@ export const experiments: Experiment[] = [
     description: "Search the open session's messages with /find or <leader>f",
   },
   {
+    id: "external_session_restore",
+    title: "External session restore",
+    description: "Open external sessions read-only on servers that support restore",
+    flag: "external_session_restore",
+  },
+  {
     id: "rich_media",
     title: "Rich media",
     description: "Inline video, a fullscreen media viewer and picture-in-picture",

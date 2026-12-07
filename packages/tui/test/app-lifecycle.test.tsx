@@ -312,7 +312,7 @@ test("session lifecycle updates the terminal title and prints the epilogue after
   let promptRequests = 0
   const calls = createFetch((url) => {
     const session = {
-      id: "dummy",
+      id: "ses_lifecycle",
       title: "Demo session",
       projectID: "project",
       location: { directory },
@@ -325,11 +325,11 @@ test("session lifecycle updates the terminal title and prints the epilogue after
         data: [session],
         cursor: {},
       })
-    if (url.pathname === "/api/session/dummy") return json({ data: session })
-    if (url.pathname === "/api/session/dummy/message") return json({ data: [], cursor: {} })
-    if (url.pathname === "/api/session/dummy/inbox") return json({ data: [] })
-    if (url.pathname === "/api/session/dummy/permission") return json({ data: [] })
-    if (url.pathname === "/api/session/dummy/prompt") {
+    if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+    if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+    if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}/prompt`) {
       promptRequests++
       return json({ data: {} })
     }
@@ -351,7 +351,7 @@ test("session lifecycle updates the terminal title and prints the epilogue after
         config: { get: async () => ({}), update: async () => ({}) },
         packages: { prepare: async () => ({ directory: "" }) },
         terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
-        args: { sessionID: "dummy" },
+        args: { sessionID: "ses_lifecycle" },
         log: () => {},
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
@@ -361,15 +361,15 @@ test("session lifecycle updates the terminal title and prints the epilogue after
       id: "evt_renamed",
       created: 1,
       type: "session.renamed",
-      durable: { aggregateID: "dummy", seq: 1, version: 1 },
-      data: { sessionID: "dummy", title: "Renamed session" },
+      durable: { aggregateID: "ses_lifecycle", seq: 1, version: 1 },
+      data: { sessionID: "ses_lifecycle", title: "Renamed session" },
     })
     await renamedTitleSet
     setup.renderer.destroy()
     await task
 
     expect(stdout).toContain("Renamed session")
-    expect(stdout).toContain("opencode -s dummy")
+    expect(stdout).toContain("opencode -s ses_lifecycle")
     expect(promptRequests).toBe(0)
   } finally {
     process.stdout.write = originalWrite
@@ -395,7 +395,7 @@ test("session title generated while an untitled session is loading remains visib
   const releaseSession = Promise.withResolvers<void>()
   let sessionRequests = 0
   const session = {
-    id: "dummy",
+    id: "ses_title_loading",
     projectID: "project",
     location: { directory },
     cost: 0,
@@ -405,16 +405,16 @@ test("session title generated while an untitled session is loading remains visib
   const events = createEventStream()
   const calls = createFetch(async (url) => {
     if (url.pathname === "/api/session") return json({ data: [], cursor: {} })
-    if (url.pathname === "/api/session/dummy") {
+    if (url.pathname === `/api/session/${session.id}`) {
       sessionRequests++
       sessionRequested.resolve()
       if (sessionRequests === 2) renameSyncRequested.resolve()
       await releaseSession.promise
       return json({ data: session })
     }
-    if (url.pathname === "/api/session/dummy/message") return json({ data: [], cursor: {} })
-    if (url.pathname === "/api/session/dummy/inbox") return json({ data: [] })
-    if (url.pathname === "/api/session/dummy/permission") return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+    if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
   }, events)
   const server = Bun.serve({ port: 0, fetch: (request) => calls.fetch(request) })
 
@@ -427,7 +427,7 @@ test("session title generated while an untitled session is loading remains visib
         config: { get: async () => ({}), update: async () => ({}) },
         packages: { prepare: async () => ({ directory: "" }) },
         terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
-        args: { sessionID: "dummy" },
+        args: { sessionID: session.id },
         log: () => {},
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
@@ -437,8 +437,8 @@ test("session title generated while an untitled session is loading remains visib
       id: "evt_renamed",
       created: 1,
       type: "session.renamed",
-      durable: { aggregateID: "dummy", seq: 1, version: 1 },
-      data: { sessionID: "dummy", title: "Generated title" },
+      durable: { aggregateID: session.id, seq: 1, version: 1 },
+      data: { sessionID: session.id, title: "Generated title" },
     })
     await Promise.race([
       renameSyncRequested.promise,
@@ -966,7 +966,7 @@ test("session startup prompt is submitted exactly once", async () => {
   const cwd = process.cwd()
   const location = { directory: cwd, project: { id: "project", directory: cwd } }
   const session = {
-    id: "dummy",
+    id: "ses_startup_prompt",
     title: "Demo session",
     projectID: "project",
     location: { directory: cwd },
@@ -981,10 +981,10 @@ test("session startup prompt is submitted exactly once", async () => {
   const calls = createFetch(async (url, request) => {
     if (url.pathname === "/api/location") return json(location)
     if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-    if (url.pathname === "/api/session/dummy") return json({ data: session })
-    if (url.pathname === "/api/session/dummy/message") return json({ data: [], cursor: {} })
-    if (url.pathname === "/api/session/dummy/inbox") return json({ data: [] })
-    if (url.pathname === "/api/session/dummy/permission") return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+    if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+    if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+    if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
     if (url.pathname === "/api/agent")
       return json({
         location,
@@ -995,7 +995,7 @@ test("session startup prompt is submitted exactly once", async () => {
         location,
         data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }],
       })
-    if (url.pathname === "/api/session/dummy/prompt") {
+    if (url.pathname === `/api/session/${session.id}/prompt`) {
       bodies.push(await request.json())
       promptSubmitted.resolve()
       return json({ data: {} })
@@ -1012,7 +1012,7 @@ test("session startup prompt is submitted exactly once", async () => {
         config: { get: async () => ({}), update: async () => ({}) },
         packages: { prepare: async () => ({ directory: "" }) },
         terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
-        args: { sessionID: "dummy", prompt: "RESUME_READY" },
+        args: { sessionID: session.id, prompt: "RESUME_READY" },
         log: () => {},
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
@@ -1317,7 +1317,7 @@ test("new session inherits the active session model", async () => {
   const cwd = process.cwd()
   const location = { directory: cwd, project: { id: "project", directory: cwd } }
   const session = {
-    id: "dummy",
+    id: "ses_model_inheritance",
     title: "Demo session",
     projectID: "project",
     location: { directory: cwd },
@@ -1330,15 +1330,15 @@ test("new session inherits the active session model", async () => {
   await using setup = await createAppFixture({
     width: 80,
     height: 24,
-    args: { sessionID: "dummy" },
+    args: { sessionID: session.id },
     fetch: (url) => {
       if (url.pathname === "/api/fs/list") return json({ location, data: [] })
       if (url.pathname === "/api/location") return json(location)
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-      if (url.pathname === "/api/session/dummy") return json({ data: session })
-      if (url.pathname === "/api/session/dummy/message") return json({ data: [], cursor: {} })
-      if (url.pathname === "/api/session/dummy/inbox") return json({ data: [] })
-      if (url.pathname === "/api/session/dummy/permission") return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
@@ -1509,7 +1509,7 @@ test.skipIf(process.platform === "win32").each(["manual", "select"] as const)(
     setup.renderer.start()
     const ready = Promise.withResolvers<void>()
     const session = {
-      id: "dummy",
+      id: "ses_selection",
       title: "Selection fixture",
       projectID: "project",
       location: { directory },
@@ -1533,11 +1533,11 @@ test.skipIf(process.platform === "win32").each(["manual", "select"] as const)(
     const input: string[] = []
     const calls = createFetch((url, request) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-      if (url.pathname === "/api/session/dummy") return json({ data: session })
-      if (url.pathname === "/api/session/dummy/message") return json({ data: [], cursor: {} })
-      if (url.pathname === "/api/session/dummy/inbox") return json({ data: [] })
-      if (url.pathname === "/api/session/dummy/permission") return json({ data: [] })
-      if (url.pathname === "/api/experimental/session/dummy/terminal")
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
+      if (url.pathname === `/api/experimental/session/${session.id}/terminal`)
         return json({ data: request.method === "POST" ? pty : [pty] })
       if (url.pathname === "/api/experimental/persistent-pty/pty_fixture/snapshot")
         return json({

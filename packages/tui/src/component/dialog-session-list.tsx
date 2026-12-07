@@ -34,14 +34,17 @@ import { parseSessionID } from "@opencode/util/session-mention"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { projectName } from "../util/project"
 import { useLocation } from "../context/location"
-import { DialogExternalSessionList, type ExternalSessionSource } from "./dialog-external-session-list"
+import {
+  DialogExternalSessionList,
+  type ExternalSessionBinding,
+  type ExternalSessionSource,
+} from "./dialog-external-session-list"
 import { loadExternalSessionCatalog } from "./external-session-source"
 
 export function DialogSessionList(props: {
   external?: () => ExternalSessionSource | undefined
-  // Fixture/integration opt-in only. The production command must not pass this
-  // until session reads and the TUI support persisted read-only bindings.
-  externalCatalog?: true
+  externalCatalog?: boolean
+  onExternalOpen?: (binding: ExternalSessionBinding, harness: string) => void
 }) {
   const dialog = useDialog()
   const route = useRoute()
@@ -105,7 +108,7 @@ export function DialogSessionList(props: {
         />
       </Show>
       <Show when={activeSource()} keyed fallback={<DialogOpenCodeSessionList pickerLocation={pickerLocation} />}>
-        {(source) => <DialogExternalSessionList source={source} />}
+        {(source) => <DialogExternalSessionList source={source} onOpen={props.onExternalOpen} />}
       </Show>
     </>
   )

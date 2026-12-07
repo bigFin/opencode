@@ -104,6 +104,7 @@ export type PromptProps = {
   sessionID?: string
   visible?: boolean
   disabled?: boolean
+  canMutate?: () => boolean
   muted?: boolean
   onSubmit?: () => void
   onEmptySubmit?: () => boolean | Promise<boolean>
@@ -1238,7 +1239,7 @@ export function Prompt(props: PromptProps) {
 
   let submitting = false
   async function submit(delivery: SessionInbox.Delivery = "steer") {
-    if (disabled()) return false
+    if (disabled() || props.canMutate?.() === false) return false
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
     // input's native onSubmit racing another dispatch). Without this guard,
     // a second call slips past the empty-input check before the first call
@@ -1355,6 +1356,9 @@ export function Prompt(props: PromptProps) {
     }
 
     const variant = selection.variant
+    const checkOrigin = () => {
+      if (props.canMutate?.() === false) throw new Error("The server connection changed before this prompt was sent.")
+    }
     let sessionID = props.sessionID
     let session = sessionID ? data.session.get(sessionID) : undefined
     let finishMoveProgress = false
@@ -1425,17 +1429,20 @@ export function Prompt(props: PromptProps) {
         await data.session.sync(target)
         session = data.session.get(target)
       }
+      checkOrigin()
       if (session?.agent !== agent.id) {
         await client.api.session.switchAgent({ sessionID: target, agent: agent.id })
       }
     }
-    const commitModel = () => {
+    const commitModel = async () => {
+      checkOrigin()
       const model = { providerID: selection.providerID, id: selection.modelID, variant }
       const cancelCommit = local.model.trackSessionCommit(target, model, agent.id)
-      return client.api.session.switchModel({ sessionID: target, model }).catch((error) => {
+      await client.api.session.switchModel({ sessionID: target, model }).catch((error) => {
         cancelCommit()
         throw new Error(`Failed to switch model: ${errorMessage(error)}`, { cause: error })
       })
+      checkOrigin()
     }
     const commitSelection = async () => {
       await prepareAgent()
@@ -1464,7 +1471,10 @@ export function Prompt(props: PromptProps) {
       })
     if (currentMode === "shell") {
       move.startSubmit()
-      const send = () => client.api.session.shell({ sessionID: target, command: inputText })
+      const send = async () => {
+        checkOrigin()
+        return client.api.session.shell({ sessionID: target, command: inputText })
+      }
       void (newSession ? newSession.gate.then(send) : send()).catch((error) =>
         newSession ? newSession.recover(error) : fail("Failed to run shell command", error),
       )
@@ -1474,6 +1484,7 @@ export function Prompt(props: PromptProps) {
         // Commands inherit the composer selection; command-specific overrides
         // remain server-owned and run after this preparation.
         await commitSelection()
+        checkOrigin()
         return client.api.session.command({
           sessionID: target,
           name: slashHead.name,
@@ -1495,17 +1506,22 @@ export function Prompt(props: PromptProps) {
       // a freshly admitted prompt.
       if (
         session?.revert &&
-        !(await attempt("Failed to commit revert", () => client.api.session.revert.commit({ sessionID: target })))
+        !(await attempt("Failed to commit revert", async () => {
+          checkOrigin()
+          return client.api.session.revert.commit({ sessionID: target })
+        }))
       )
         return false
       if (pendingEditorSelection) {
         // Keep editor context hidden while admitting it before the corresponding user prompt.
-        const send = () =>
-          client.api.session.synthetic({
+        const send = async () => {
+          checkOrigin()
+          return client.api.session.synthetic({
             sessionID: target,
             text: formatEditorContext(pendingEditorSelection),
             resume: false,
           })
+        }
         // Fold into the setup gate so the context still admits before the
         // user prompt once the session exists.
         if (newSession) newSession.gate = newSession.gate.then(send)

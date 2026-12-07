@@ -37,6 +37,7 @@ export const { use: useData, provider: DataProvider, context: DataContext } = cr
     )
     data satisfies Plugin.Context["data"]
     const [generatingTitles, setGeneratingTitles] = createStore<Record<string, boolean | undefined>>({})
+    const pendingCreates = new Map<string, Promise<unknown>>()
     return {
       ...data,
       location: {
@@ -48,6 +49,16 @@ export const { use: useData, provider: DataProvider, context: DataContext } = cr
       },
       session: {
         ...data.session,
+        create(input: Parameters<typeof data.session.create>[0]) {
+          const created = data.session.create(input)
+          pendingCreates.set(created.id, created.request)
+          const clear = () => {
+            if (pendingCreates.get(created.id) === created.request) pendingCreates.delete(created.id)
+          }
+          void created.request.then(clear, clear)
+          return created
+        },
+        waitForCreation: (id: string) => pendingCreates.get(id),
         title: {
           pending: (sessionID: string) => generatingTitles[sessionID] === true,
           async generate(sessionID: string) {

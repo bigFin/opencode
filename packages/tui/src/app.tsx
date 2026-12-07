@@ -30,6 +30,7 @@ import {
   createMemo,
   ErrorBoundary,
   createSignal,
+  on,
   onMount,
   onCleanup,
   batch,
@@ -42,6 +43,7 @@ import {
   TuiStartupProvider,
   TuiTerminalEnvironmentProvider,
   useTuiApp,
+  useTuiLifecycle,
   useTuiPaths,
   useTuiStartup,
   useTuiTerminalEnvironment,
@@ -54,6 +56,7 @@ import { PluginRouteMissing } from "./component/plugin-route-missing"
 import { EditorContextProvider } from "./context/editor"
 import { useEvent } from "./context/event"
 import { ClientProvider, useClient } from "./context/client"
+import { createSessionAccess } from "./context/session-access"
 import { StartupLoading } from "./component/startup-loading"
 import { DevToolsBar } from "./component/devtools-bar"
 import { Reconnecting } from "./component/reconnecting"
@@ -77,6 +80,7 @@ import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
 import { DialogAgent } from "./component/dialog-agent"
 import { DialogSessionList } from "./component/dialog-session-list"
+import { SessionAccessScreen } from "./component/session-access-screen"
 import { DialogOpen, DialogOpenKey, moveOpenSession } from "./component/dialog-open"
 import { SessionTabs } from "./component/session-tabs"
 import { clampSessionTabsWidth, sessionTabsFitVertically, SESSION_SIDEBAR_WIDTH } from "./ui/layout"
@@ -96,6 +100,7 @@ import { ArgsProvider, useArgs, type Args } from "./context/args"
 import { openUrl } from "@opencode/util/open"
 import { PromptRefProvider, usePromptRef } from "./context/prompt"
 import { Config, ConfigProvider, useConfig } from "./config"
+import { flagEnabled } from "./config/flag"
 import { newSessionLocation } from "./config/new-session-location"
 import { UpdateNotificationProvider, useUpdateNotification, type UpdateSource } from "./context/update-notification"
 import { PluginProvider, usePlugin, type PackageSource } from "./plugin/context"
@@ -524,6 +529,40 @@ function App() {
   const plugins = usePlugin()
   const clipboard = useClipboard()
   const terminalEnvironment = useTuiTerminalEnvironment()
+  const storage = useStorage()
+  useTuiLifecycle().add(storage.flush)
+  // Remember positive reads and adoptions so an omitted marker can never turn
+  // a known wrapper into an ordinary session, even on restart or downgrade.
+  const [readOnly, updateReadOnly] = storage.store("external-read-only", { initial: { ids: [] as string[] } })
+  const seenReadOnly = new Set<string>()
+  const rememberReadOnly = (id: string) => {
+    if (seenReadOnly.has(id) || readOnly.ids.includes(id)) return
+    seenReadOnly.add(id)
+    void updateReadOnly((draft) => {
+      if (!draft.ids.includes(id)) draft.ids.push(id)
+    }).catch(toast.error)
+  }
+  const sessionID = () => (route.data.type === "session" ? route.data.sessionID : undefined)
+  const sessionAccess = createSessionAccess({
+    client,
+    sessionID,
+    beforeRead: data.session.waitForCreation,
+    knownReadOnly: (id) => seenReadOnly.has(id) || readOnly.ids.includes(id),
+    onReadOnly: (info) => {
+      rememberReadOnly(info.id)
+      data.session.remember(info)
+      location.set(info.location)
+    },
+  })
+  const ordinarySession = createMemo(sessionAccess.ordinary)
+  const externalRestoreEnabled = () =>
+    sessionAccess.supported() && flagEnabled("external_session_restore", config.data.experimental, app.channel)
+  const bindings = new Map<string, { selected: () => boolean; project: string; harness: string; externalID: string }>()
+  createEffect(
+    on(ordinarySession, (_, previous) => {
+      if (previous && dialog.stack.length > 0) dialog.clear()
+    }),
+  )
   let paletteTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
@@ -551,9 +590,7 @@ function App() {
     if (paletteTimer) clearTimeout(paletteTimer)
   })
   createEffect(() => {
-    if (client.connection.status() !== "connected") return
-    if (route.data.type !== "session") return
-    const session = data.session.get(route.data.sessionID)
+    const session = ordinarySession()
     if (!session) return
     if (data.session.creating(session.id)) return
     if (terminalEnvironment.variables === undefined) return
@@ -716,6 +753,9 @@ function App() {
     if (continued || !args.continue) return
     continued = true
     const location = data.location.default()
+    const leavePlaceholder = () => {
+      if (sessionID() === "dummy") route.navigate({ type: "home" })
+    }
     void client.api.session
       .list({
         limit: 1,
@@ -726,17 +766,19 @@ function App() {
       })
       .then((response) => {
         const match = response.data[0]?.id
-        if (!match) return
+        if (!match) return leavePlaceholder()
         if (!args.fork) {
           route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
           return
         }
-        void client.api.session
+        return client.api.session
           .fork({ sessionID: match })
           .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
-          .catch(toast.error)
       })
-      .catch(toast.error)
+      .catch((error) => {
+        leavePlaceholder()
+        toast.error(error)
+      })
   })
 
   // Handle --session with --fork once.
@@ -751,7 +793,6 @@ function App() {
   })
 
   // Opens the release highlights once after an update, but only into an idle home screen during startup.
-  const storage = useStorage()
   const paths = useTuiPaths()
   let highlighted = false
   createEffect(() => {
@@ -793,7 +834,26 @@ function App() {
         suggested: data.session.list().length > 0,
         slash: { name: "sessions", aliases: ["resume", "continue"] },
         run: () => {
-          dialog.replace(() => <DialogSessionList />)
+          dialog.replace(() => (
+            <DialogSessionList
+              externalCatalog={externalRestoreEnabled()}
+              onExternalOpen={(binding, harness) => {
+                if (!externalRestoreEnabled()) return
+                batch(() => {
+                  rememberReadOnly(binding.sessionID)
+                  bindings.set(binding.sessionID, {
+                    selected: sessionAccess.connectionGuard(),
+                    project: binding.project,
+                    harness,
+                    externalID: binding.externalID,
+                  })
+                  dialog.clear()
+                  route.navigate({ type: "session", sessionID: binding.sessionID })
+                  sessionAccess.retry()
+                })
+              }}
+            />
+          ))
         },
       },
       {
@@ -1469,12 +1529,38 @@ function App() {
                 </Match>
                 <Match when={route.data.type === "session"}>
                   <Show when={route.data.type === "session" ? route.data.sessionID : undefined} keyed>
-                    {(sessionID) => (
-                      <SessionFrame
-                        sessionID={sessionID}
-                        verticalTabsWidth={verticalTabsVisible() ? tabsResize.size() : 0}
-                      />
-                    )}
+                    {(sessionID) => {
+                      const status = createMemo(sessionAccess.status)
+                      const binding = () => {
+                        const access = status()
+                        const binding = bindings.get(sessionID)
+                        if (
+                          access.type === "read-only" &&
+                          binding?.selected() &&
+                          binding.project === access.info.location.directory
+                        )
+                          return binding
+                      }
+                      return (
+                        <Show
+                          when={ordinarySession()?.id === sessionID}
+                          fallback={
+                            <SessionAccessScreen
+                              status={status()}
+                              sessionID={sessionID}
+                              binding={binding()}
+                              onRetry={sessionAccess.retry}
+                            />
+                          }
+                        >
+                          <SessionFrame
+                            sessionID={sessionID}
+                            verticalTabsWidth={verticalTabsVisible() ? tabsResize.size() : 0}
+                            canMutate={sessionAccess.connectionGuard()}
+                          />
+                        </Show>
+                      )
+                    }}
                   </Show>
                 </Match>
                 <Match when={route.data.type === "plugin"}>

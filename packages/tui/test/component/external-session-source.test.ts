@@ -144,6 +144,7 @@ test.each([
   ["adapter differs", { ...opened, data: { ...opened.data, adapterID: "another" } }],
   ["external ID whitespace removed", { ...opened, data: { ...opened.data, externalSessionID: externalID.trim() } }],
   ["wrapper ID is blank", { ...opened, data: { ...opened.data, sessionID: " " } }],
+  ["wrapper ID is not an OpenCode session ID", { ...opened, data: { ...opened.data, sessionID: "external-only" } }],
   ["wrapper is writable", { ...opened, data: { ...opened.data, readOnly: false } }],
   ["history status is missing", { ...opened, data: { ...opened.data, history: undefined } }],
 ] as const)("rejects a mismatched or partial open reply: %s", async (_case, reply) => {
