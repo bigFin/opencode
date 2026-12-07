@@ -1,7 +1,8 @@
 import { Provider } from "@opencode/schema/provider"
 import type { AcpBackend } from "../../../session/acp/backend.js"
+import { which } from "../../../util/which.js"
 import { antigravityCommand } from "./command.js"
-import { connectAntigravity } from "./connection.js"
+import { connectAntigravity, connectExistingAntigravity } from "./connection.js"
 import { antigravityRoute, recordContextLimit } from "./models.js"
 
 export const antigravityBackend: AcpBackend.Descriptor = {
@@ -11,6 +12,8 @@ export const antigravityBackend: AcpBackend.Descriptor = {
   flag: "antigravity",
   command: antigravityCommand,
   connect: connectAntigravity,
+  connectExisting: connectExistingAntigravity,
+  existingAvailable: () => Boolean(which(antigravityCommand[0])),
   async loadTools() {
     const { antigravityTools } = await import("./tools.js")
     return antigravityTools

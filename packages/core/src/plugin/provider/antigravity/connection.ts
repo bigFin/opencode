@@ -1,12 +1,38 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk"
+import type { Client, SessionConfigOption } from "@agentclientprotocol/sdk"
 import { Schema } from "effect"
 import { connect } from "#acp-connection"
+import { RestoreRejection } from "../../../session/acp/restore-rejection.js"
+import { antigravityCommand } from "./command.js"
 
 const LegacyModels = Schema.Struct({
   currentModelId: Schema.String,
   availableModels: Schema.Array(Schema.Struct({ modelId: Schema.String, name: Schema.String })),
 })
 const decodeModels = Schema.decodeUnknownSync(LegacyModels)
+
+export async function connectExistingAntigravity(cwd: string, client: Client, signal: AbortSignal, sessionId: string) {
+  if (
+    typeof sessionId !== "string" ||
+    sessionId.length !== 36 ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(sessionId)
+  )
+    throw new RestoreRejection("refused", "Expected the exact Antigravity CLI conversation UUID")
+  return connectAntigravity(antigravityCommand, cwd, client, signal, {
+    sessionId,
+    exact: true,
+    requireEcho: true,
+    qualify: ({ agentInfo, agentCapabilities }) => {
+      // Only this release's resume wire behavior has been qualified. Do not
+      // substitute load (which can replay history), even on the same release.
+      if (
+        agentInfo?.name !== "Antigravity ACP Server" ||
+        agentInfo.version !== "1.5.25" ||
+        !agentCapabilities?.sessionCapabilities?.resume
+      )
+        throw new RestoreRejection("unsupported", "Antigravity requires qualified exact resume support")
+    },
+  })
+}
 
 function choices(option: SessionConfigOption | undefined) {
   if (option?.type !== "select") return []
@@ -29,8 +55,7 @@ export async function connectAntigravity(...args: Parameters<typeof connect>) {
     const nativeModels = choices(option).map((model) => ({ id: model.value, name: model.name }))
     const models = published?.availableModels.map((model) => ({ id: model.modelId, name: model.name })) ?? nativeModels
     if (!resume && !models.length) throw new Error("ACP agent returned no selectable models")
-    if (resume && !legacy && !hasNative)
-      throw new Error("ACP restored session did not advertise a model selector")
+    if (resume && !legacy && !hasNative) throw new Error("ACP restored session did not advertise a model selector")
     return {
       ...peer,
       models,

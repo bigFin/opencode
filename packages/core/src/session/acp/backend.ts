@@ -29,6 +29,8 @@ export interface Descriptor {
   readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
   // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
   readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
+  // Optional non-spawning availability check. Negotiated qualification still happens on open.
+  readonly existingAvailable?: () => boolean
   // Separate code-only approval for confirmed text sends, with no unapproved tools or actions.
   readonly firstSend?: true
   readonly loadTools: () => Promise<ToolAdapter>
@@ -88,7 +90,12 @@ export const layer = (backends: readonly Descriptor[] = builtins) => {
                 .map((provider) => provider.id),
             )
             return yield* Effect.filter(backends, (backend) => {
-              if (!backend.connectExisting || !available.has(backend.providerID)) return Effect.succeed(false)
+              if (
+                !backend.connectExisting ||
+                !available.has(backend.providerID) ||
+                backend.existingAvailable?.() === false
+              )
+                return Effect.succeed(false)
               return backend.flag ? flags.enabled(backend.flag) : Effect.succeed(true)
             })
           }),

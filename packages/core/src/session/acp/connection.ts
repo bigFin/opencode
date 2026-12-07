@@ -1,9 +1,14 @@
-import type { Client } from "@agentclientprotocol/sdk"
+import type { Client, InitializeResponse } from "@agentclientprotocol/sdk"
 import { execFile, spawn } from "node:child_process"
 import { Writable } from "node:stream"
 import { RestoreRejection } from "./restore-rejection.js"
 
 export type Connect = typeof connect
+
+type Resume = { sessionId: string; legacy?: boolean } & (
+  | { exact?: undefined }
+  | { exact: true; qualify?: (response: InitializeResponse) => void; requireEcho?: true }
+)
 
 const CLOSE_TIMEOUT_MS = 2_000
 
@@ -12,7 +17,7 @@ export async function connect(
   cwd: string,
   client: Client,
   signal: AbortSignal,
-  resume?: { sessionId: string; legacy?: boolean; exact?: true },
+  resume?: Resume,
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   signal.throwIfAborted()
@@ -109,6 +114,7 @@ export async function connect(
   try {
     const initialized = await rpc(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
     if (initialized.protocolVersion !== 1) throw new Error("ACP agent does not support ACP protocol version 1")
+    if (resume?.exact) resume.qualify?.(initialized)
     const restoreSession = async (target: NonNullable<typeof resume>) => {
       const params = { cwd, sessionId: target.sessionId, mcpServers: [] }
       const restored = await rpc(
@@ -123,9 +129,16 @@ export async function connect(
                 ),
               ),
       )
-      // ACP resume/load normally omits the ID. If an extension echoes one, never mask a mismatch.
-      if (target.exact && restored && "sessionId" in restored && restored.sessionId !== target.sessionId)
-        throw new RestoreRejection("refused", "ACP agent returned a different session ID")
+      // ACP resume/load normally omits the ID. Some qualified adapters promise
+      // an echo, and any echo that is present must match without normalization.
+      if (target.exact) {
+        if (restored && "sessionId" in restored) {
+          if (restored.sessionId !== target.sessionId)
+            throw new RestoreRejection("refused", "ACP agent returned a different session ID")
+        } else if (target.requireEcho) {
+          throw new RestoreRejection("refused", "ACP agent did not confirm the exact session ID")
+        }
+      }
       return { ...restored, sessionId: target.sessionId }
     }
     const session = resume ? await restoreSession(resume) : await rpc(connection.newSession({ cwd, mcpServers: [] }))
