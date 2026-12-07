@@ -17,6 +17,7 @@ import type { AcpBackend } from "./backend.js"
 import { verifyExistingPeer } from "./peer.js"
 import { creationMarker } from "./read-only.js"
 import { exactTargetKey } from "./receipt.js"
+import { RestoreRejection } from "./restore-rejection.js"
 
 class TargetTaken extends Data.TaggedError("SessionAcp.TargetTaken") {}
 
@@ -57,9 +58,10 @@ export const openExisting = Effect.fn("SessionAcp.openExisting")(function* (inpu
     Effect.gen(function* () {
       const existing = yield* find
       if (existing) return { ...existing, target }
-      yield* Effect.tryPromise((signal) =>
-        verifyExistingPeer(input.backend, { ...target, cwd: ref.directory }, input.modelID, signal),
-      )
+      yield* Effect.tryPromise({
+        try: (signal) => verifyExistingPeer(input.backend, { ...target, cwd: ref.directory }, input.modelID, signal),
+        catch: (cause) => (cause instanceof RestoreRejection ? cause : new Error("ACP verification failed", { cause })),
+      })
       const sessionID = SessionSchema.ID.create()
       const winner = yield* bus
         .publish(

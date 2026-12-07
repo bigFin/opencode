@@ -329,6 +329,10 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalExternalSessionCatalogInput,
+  ExperimentalExternalSessionCatalogOutput,
+  ExperimentalExternalSessionOpenInput,
+  ExperimentalExternalSessionOpenOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2069,6 +2073,23 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalExternalSessionCatalog =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionCatalogInput) =>
+    preserveEffect<ExperimentalExternalSessionCatalogOutput>()(
+      raw["externalSession.catalog"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionOpen =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionOpenInput) =>
+    preserveEffect<ExperimentalExternalSessionOpenOutput>()(
+      raw["externalSession.open"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: { adapterID: input["adapterID"], externalSessionID: input["externalSessionID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2140,6 +2161,10 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     subscribe: EndpointExperimentalSpaceSubscribe(raw),
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
+  },
+  externalSession: {
+    catalog: EndpointExperimentalExternalSessionCatalog(raw),
+    open: EndpointExperimentalExternalSessionOpen(raw),
   },
 })
 

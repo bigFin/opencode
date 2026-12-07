@@ -23,6 +23,7 @@ import { authorizedRequest, singleSearchParam } from "../middleware/authorizatio
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
+import { makeExternalSession } from "./experimental/external-session"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
@@ -50,8 +51,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const externalSession = yield* makeExternalSession
 
     return handlers
+      .handle("externalSession.catalog", (ctx) => externalSession.catalog(ctx.query, ctx.request))
+      .handle("externalSession.open", (ctx) => externalSession.open(ctx.query, ctx.payload, ctx.request))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
       .handle("blob.list", (ctx) => blob.list(ctx.query))
       .handleRaw("blob.create", (ctx) => blob.create(ctx.query, ctx.request))

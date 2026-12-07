@@ -35,6 +35,7 @@ export interface Descriptor {
 }
 
 export interface Interface {
+  readonly existing: (flags: Flag.Interface) => Effect.Effect<readonly Descriptor[]>
   readonly get: (
     providerID: Provider.ID,
     flags?: Option.Option<Flag.Interface>,
@@ -76,6 +77,19 @@ export const layer = (backends: readonly Descriptor[] = builtins) => {
         return backend
       })
       return Service.of({
+        existing: (flags) =>
+          Effect.gen(function* () {
+            if (Option.isNone(providers) || !backends.some((backend) => backend.connectExisting)) return []
+            const available = new Set(
+              (yield* providers.value.available())
+                .filter((provider) => provider.package === "")
+                .map((provider) => provider.id),
+            )
+            return yield* Effect.filter(backends, (backend) => {
+              if (!backend.connectExisting || !available.has(backend.providerID)) return Effect.succeed(false)
+              return backend.flag ? flags.enabled(backend.flag) : Effect.succeed(true)
+            })
+          }),
         get,
         has: (providerID, flags, modelPackage) =>
           get(providerID, flags, modelPackage).pipe(Effect.map((backend) => backend !== undefined)),

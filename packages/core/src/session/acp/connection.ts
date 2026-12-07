@@ -1,6 +1,7 @@
 import type { Client } from "@agentclientprotocol/sdk"
 import { execFile, spawn } from "node:child_process"
 import { Writable } from "node:stream"
+import { RestoreRejection } from "./restore-rejection.js"
 
 export type Connect = typeof connect
 
@@ -115,11 +116,16 @@ export async function connect(
           ? connection.resumeSession(params)
           : initialized.agentCapabilities?.loadSession
             ? connection.loadSession(params)
-            : Promise.reject(new Error("ACP session cannot be restored: agent does not support resume or load")),
+            : Promise.reject(
+                new RestoreRejection(
+                  "unsupported",
+                  "ACP session cannot be restored: agent does not support resume or load",
+                ),
+              ),
       )
       // ACP resume/load normally omits the ID. If an extension echoes one, never mask a mismatch.
       if (target.exact && restored && "sessionId" in restored && restored.sessionId !== target.sessionId)
-        throw new Error("ACP agent returned a different session ID")
+        throw new RestoreRejection("refused", "ACP agent returned a different session ID")
       return { ...restored, sessionId: target.sessionId }
     }
     const session = resume ? await restoreSession(resume) : await rpc(connection.newSession({ cwd, mcpServers: [] }))
@@ -148,6 +154,7 @@ export async function connect(
         throw new Error("ACP setup timed out", { cause: signal.reason })
       throw signal.reason
     }
+    if (resume?.exact && cause instanceof RestoreRejection) throw cause
     const detail = cause instanceof Error ? cause.message : String(cause)
     throw new Error(`ACP setup failed: ${detail}`, { cause })
   } finally {

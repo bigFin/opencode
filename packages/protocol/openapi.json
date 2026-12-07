@@ -16225,6 +16225,250 @@
         "summary": "Reset revisions"
       }
     },
+    "/api/experimental/external-session": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.catalog",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/ExternalSession.Scope"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "adapters": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ExternalSession.Adapter"
+                          }
+                        }
+                      },
+                      "required": ["adapters"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Lists qualified adapters without opening an agent.",
+        "summary": "Get external session restore adapters"
+      }
+    },
+    "/api/experimental/external-session/open": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.open",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/ExternalSession.Scope"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExternalSession.Binding"
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalRestoreRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalRestoreRejectedErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ExternalRestoreUnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalRestoreUnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Opens the exact ID with a configured adapter. Does not prompt, create an external replacement, or import history.",
+        "summary": "Open a read-only external session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.Open"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -20426,6 +20670,9 @@
               "antigravity": {
                 "type": "boolean"
               },
+              "external_session_restore": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },
@@ -21457,6 +21704,134 @@
         "required": ["type", "aggregateID"],
         "additionalProperties": false,
         "description": "Marker emitted once when a log read reaches its captured watermark. The reader holds every event committed at or below seq."
+      },
+      "ExternalRestoreRejectedErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalRestoreRejectedError"]
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["missing", "busy", "unsupported", "refused"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "reason", "message"],
+        "additionalProperties": false
+      },
+      "ExternalRestoreUnavailableErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalRestoreUnavailableError"]
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["disabled", "adapter-unavailable", "unsupported-location"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "reason", "message"],
+        "additionalProperties": false
+      },
+      "ExternalRestoreUnknownErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalRestoreUnknownError"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
+        "additionalProperties": false
+      },
+      "ExternalSession.Adapter": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "exactID": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "listing": {
+            "type": "boolean",
+            "enum": [false]
+          }
+        },
+        "required": ["id", "name", "exactID", "listing"],
+        "additionalProperties": false
+      },
+      "ExternalSession.Binding": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "adapterID": {
+            "type": "string"
+          },
+          "externalSessionID": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "history": {
+            "type": "string",
+            "enum": ["unavailable"]
+          }
+        },
+        "required": ["sessionID", "adapterID", "externalSessionID", "readOnly", "history"],
+        "additionalProperties": false
+      },
+      "ExternalSession.Open": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "externalSessionID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4096
+          }
+        },
+        "required": ["adapterID", "externalSessionID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.Scope": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "workspaceID": {
+            "type": "null"
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          }
+        },
+        "required": ["directory", "workspaceID", "projectID"],
+        "additionalProperties": false
       },
       "FileDiff.Info": {
         "type": "object",

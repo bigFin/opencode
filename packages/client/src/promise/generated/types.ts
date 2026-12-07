@@ -419,6 +419,8 @@ export type SpaceCursor = string
 
 export type SpaceEpoch = string
 
+export type ExternalSessionAdapter = { id: string; name: string; exactID: true; listing: false }
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -469,6 +471,8 @@ export type LocationPublicInfo = {
   project: { id: ProjectID; directory: AbsolutePath; canonical: AbsolutePath }
 }
 
+export type ExternalSessionScope = { directory: AbsolutePath; workspaceID: null; projectID: ProjectID }
+
 export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
@@ -488,6 +492,14 @@ export type PluginInfo = { id?: PluginID; source: PluginSource; features: Plugin
 export type AutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
   | { subagent: AgentID; session?: never; model?: string }
+
+export type ExternalSessionBinding = {
+  sessionID: SessionID
+  adapterID: string
+  externalSessionID: string
+  readOnly: true
+  history: "unavailable"
+}
 
 export type SessionForkBoundary =
   | { type: "before"; messageID: SessionMessageID }
@@ -2883,6 +2895,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           all_flags?: boolean
           antigravity?: boolean
+          external_session_restore?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean
@@ -3669,6 +3682,26 @@ export type PushDeviceNotFoundError = {
 }
 export const isPushDeviceNotFoundError = (value: unknown): value is PushDeviceNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PushDeviceNotFoundError"
+
+export type ExternalRestoreUnavailableError = {
+  readonly _tag: "ExternalRestoreUnavailableError"
+  readonly reason: "disabled" | "adapter-unavailable" | "unsupported-location"
+  readonly message: string
+}
+export const isExternalRestoreUnavailableError = (value: unknown): value is ExternalRestoreUnavailableError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalRestoreUnavailableError"
+
+export type ExternalRestoreRejectedError = {
+  readonly _tag: "ExternalRestoreRejectedError"
+  readonly reason: "missing" | "busy" | "unsupported" | "refused"
+  readonly message: string
+}
+export const isExternalRestoreRejectedError = (value: unknown): value is ExternalRestoreRejectedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalRestoreRejectedError"
+
+export type ExternalRestoreUnknownError = { readonly _tag: "ExternalRestoreUnknownError"; readonly message: string }
+export const isExternalRestoreUnknownError = (value: unknown): value is ExternalRestoreUnknownError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalRestoreUnknownError"
 
 export type ShellNotFoundError = { readonly _tag: "ShellNotFoundError"; readonly id: string; readonly message: string }
 export const isShellNotFoundError = (value: unknown): value is ShellNotFoundError =>
@@ -5294,6 +5327,25 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalExternalSessionCatalogInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+}
+
+export type ExperimentalExternalSessionCatalogOutput = {
+  location: ExternalSessionScope
+  data: { adapters: Array<ExternalSessionAdapter> }
+}
+
+export type ExperimentalExternalSessionOpenInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+}
+
+export type ExperimentalExternalSessionOpenOutput = { location: ExternalSessionScope; data: ExternalSessionBinding }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

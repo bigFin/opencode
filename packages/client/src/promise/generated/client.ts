@@ -333,6 +333,10 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalExternalSessionCatalogInput,
+  ExperimentalExternalSessionCatalogOutput,
+  ExperimentalExternalSessionOpenInput,
+  ExperimentalExternalSessionOpenOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2195,6 +2199,33 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      externalSession: {
+        catalog: (input: ExperimentalExternalSessionCatalogInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionCatalogOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/external-session`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        open: (input: ExperimentalExternalSessionOpenInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionOpenOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/open`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: { adapterID: input["adapterID"], externalSessionID: input["externalSessionID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409, 502],
+              empty: false,
             },
             requestOptions,
           ),

@@ -2864,6 +2864,45 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
+export type ExperimentalExternalSessionCatalogInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+}
+export type ExperimentalExternalSessionCatalogOutput = {
+  readonly location: { readonly directory: AbsolutePath; readonly workspaceID: null; readonly projectID: Project.ID }
+  readonly data: {
+    readonly adapters: ReadonlyArray<{
+      readonly id: string
+      readonly name: string
+      readonly exactID: true
+      readonly listing: false
+    }>
+  }
+}
+export type ExperimentalExternalSessionCatalogOperation<E = never> = (
+  input: ExperimentalExternalSessionCatalogInput,
+) => Effect.Effect<ExperimentalExternalSessionCatalogOutput, E>
+
+export type ExperimentalExternalSessionOpenInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+}
+export type ExperimentalExternalSessionOpenOutput = {
+  readonly location: { readonly directory: AbsolutePath; readonly workspaceID: null; readonly projectID: Project.ID }
+  readonly data: {
+    readonly sessionID: Session.ID
+    readonly adapterID: string
+    readonly externalSessionID: string
+    readonly readOnly: true
+    readonly history: "unavailable"
+  }
+}
+export type ExperimentalExternalSessionOpenOperation<E = never> = (
+  input: ExperimentalExternalSessionOpenInput,
+) => Effect.Effect<ExperimentalExternalSessionOpenOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2938,6 +2977,10 @@ export interface ExperimentalApi<E = never> {
     readonly subscribe: ExperimentalSpaceSubscribeOperation<E>
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
+  }
+  readonly externalSession: {
+    readonly catalog: ExperimentalExternalSessionCatalogOperation<E>
+    readonly open: ExperimentalExternalSessionOpenOperation<E>
   }
 }
 
