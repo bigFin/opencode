@@ -29,6 +29,8 @@ export interface Descriptor {
   readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
   // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
   readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
+  // Separate code-only approval for confirmed text sends, with no unapproved tools or actions.
+  readonly firstSend?: true
   readonly loadTools: () => Promise<ToolAdapter>
   readonly resolve: (available: readonly Model.Info[], model: Model.Ref, directory: string) => Target | undefined
   readonly unavailable?: (model: Model.Ref) => string
