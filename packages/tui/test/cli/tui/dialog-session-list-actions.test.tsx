@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { createSignal, onMount } from "solid-js"
+import type { ComponentProps } from "solid-js"
 import { DialogSessionList } from "../../../src/component/dialog-session-list"
 import type { ExternalSessionSource } from "../../../src/component/dialog-external-session-list"
 import { ConfigProvider } from "../../../src/config"
@@ -46,6 +47,8 @@ async function renderSessionList(
     newDesigns?: boolean
     width?: number
     external?: () => ExternalSessionSource | undefined
+    externalCatalog?: true
+    service?: ComponentProps<typeof ClientProvider>["service"]
   } = {},
 ) {
   const events = createEventStream()
@@ -76,7 +79,7 @@ async function renderSessionList(
     let before: InputRenderable | undefined
     onMount(() => {
       before?.focus()
-      dialog.replace(() => <DialogSessionList external={options.external} />)
+      dialog.replace(() => <DialogSessionList external={options.external} externalCatalog={options.externalCatalog} />)
     })
     return <input ref={(input) => (before = input)} id="before-picker" />
   }
@@ -101,7 +104,7 @@ async function renderSessionList(
                         options.current ? { type: "session", sessionID: options.current } : { type: "home" }
                       }
                     >
-                      <ClientProvider api={createApi(calls.fetch)}>
+                      <ClientProvider api={createApi(calls.fetch)} url="http://test" service={options.service}>
                         <PermissionProvider>
                           <DataProvider directory={directory}>
                             <LocationProvider>
@@ -127,12 +130,13 @@ async function renderSessionList(
         </TuiAppProvider>
       </TestTuiContexts>
     ),
-    { width: options.width ?? 100, height: options.external ? 36 : 30, kittyKeyboard: true },
+    { width: options.width ?? 100, height: options.external || options.externalCatalog ? 36 : 30, kittyKeyboard: true },
   )
   app.renderer.start()
 
   return {
     app,
+    events,
     get local() {
       return local
     },
@@ -236,8 +240,10 @@ function externalSource(overrides: Partial<ExternalSessionSource> = {}): Externa
 
 test("missing capability leaves the OpenCode picker and its scope shortcut unchanged", async () => {
   const searches: URL[] = []
+  const external: URL[] = []
   await using setup = await renderSessionList([session("ses_native", "Native session", 1)], (url) => {
     if (url.pathname === "/api/session" && url.searchParams.get("parentID") === "null") searches.push(url)
+    if (url.pathname.startsWith("/api/experimental/external-session")) external.push(url)
     return undefined
   })
   const app = setup.app
@@ -250,10 +256,11 @@ test("missing capability leaves the OpenCode picker and its scope shortcut uncha
   await app.renderOnce()
   expect(app.captureCharFrame()).toContain("Native session")
   expect(app.captureCharFrame()).not.toContain("External harnesses")
+  expect(external).toEqual([])
 })
 
 test("tabs are keyboard-accessible, lazy and separate native scope and actions from external rows", async () => {
-  const listed: Parameters<ExternalSessionSource["list"]>[0][] = []
+  const listed: Parameters<NonNullable<ExternalSessionSource["list"]>>[0][] = []
   const opened: Parameters<ExternalSessionSource["open"]>[0][] = []
   const nativeWrites: string[] = []
   const nativeLists: URL[] = []
@@ -472,5 +479,187 @@ test("a response from the previous server is ignored after switching capability"
   app.mockInput.pressEscape()
   await app.waitFor(() => app.renderer.currentFocusedRenderable?.id === "before-picker")
   expect(newRequests).toEqual([])
+  expect(setup.route.data.type).toBe("home")
+})
+
+const sdkCatalogPath = "/api/experimental/external-session"
+const sdkOpenPath = `${sdkCatalogPath}/open`
+const sdkScope = { directory, projectID: "proj_test", workspaceID: null }
+const sdkExactID = "  External/Case Sensitive:007  "
+
+function sdkCatalog(name: string, location = sdkScope) {
+  return json({ location, data: { adapters: [{ id: "sdk-fixture", name, exactID: true, listing: false }] } })
+}
+
+function sdkBinding(id: string, location = sdkScope) {
+  return {
+    location,
+    data: {
+      sessionID: id,
+      adapterID: "sdk-fixture",
+      externalSessionID: sdkExactID,
+      readOnly: true,
+      history: "unavailable",
+    },
+  }
+}
+
+async function reviewSDKSession(app: Awaited<ReturnType<typeof renderSessionList>>["app"], harness: string) {
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes(harness))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("This harness does not list sessions"))
+  app.mockInput.pressKey("e", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Review exact ID"),
+  )
+  await app.mockInput.typeText(sdkExactID)
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Open existing session"))
+}
+
+test("SDK preflight preserves native focus and the manual picker handles typed refusals without navigation or retry", async () => {
+  const pendingCatalog = Promise.withResolvers<Response>()
+  const catalogStarted = Promise.withResolvers<void>()
+  const location = { ...sdkScope, directory: "/canonical/selected/worktree/subdir" }
+  const traffic: { path: string; query: string[][]; body: unknown }[] = []
+  const errors = ["unsupported", "missing", "busy"]
+  const phases = [
+    "cannot restore this session",
+    "exact session ID was not found",
+    "still open in its original harness",
+    "different or incomplete binding",
+    "verify the restore outcome",
+    "Verified OpenCode session: ses_sdk_wrapper",
+  ]
+  await using setup = await renderSessionList(
+    [session("ses_native", "Native session", 1)],
+    async (url, request) => {
+      if (url.pathname === "/api/location") {
+        return json({
+          directory: location.directory,
+          project: { id: location.projectID, directory: "/selected/worktree", canonical: "/canonical/main" },
+        })
+      }
+      if (!url.pathname.startsWith(sdkCatalogPath)) return undefined
+      traffic.push({
+        path: url.pathname,
+        query: [...url.searchParams],
+        body: request.method === "POST" ? await request.json() : undefined,
+      })
+      if (url.pathname === sdkCatalogPath) {
+        catalogStarted.resolve()
+        return pendingCatalog.promise
+      }
+      const error = errors.shift()
+      if (error)
+        return json({ _tag: "ExternalRestoreRejectedError", reason: error, message: "fixture" }, { status: 409 })
+      if (traffic.length === 5) return json({ location, data: { sessionID: "ses_partial" } })
+      if (traffic.length === 6)
+        return json({ _tag: "ExternalRestoreUnknownError", message: "fixture" }, { status: 502 })
+      return json(sdkBinding("ses_sdk_wrapper", location))
+    },
+    { externalCatalog: true },
+  )
+  const app = setup.app
+  await catalogStarted.promise
+  await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
+  const nativeSearch = app.renderer.currentFocusedRenderable
+  await app.mockInput.typeText("Native")
+  expect(app.captureCharFrame()).not.toContain("External harnesses")
+  pendingCatalog.resolve(sdkCatalog("SDK Fixture CLI", location))
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  expect(app.renderer.currentFocusedRenderable).toBe(nativeSearch)
+  expect(nativeSearch).toHaveProperty("value", "Native")
+  expect(traffic).toHaveLength(1)
+
+  await reviewSDKSession(app, "SDK Fixture CLI")
+  expect(traffic).toHaveLength(1)
+  for (const [index, phase] of phases.entries()) {
+    app.mockInput.pressEnter()
+    const frame = await app.waitForFrame((frame) => frame.includes(phase))
+    expect(frame).not.toContain("ses_partial")
+    expect(traffic).toHaveLength(index + 2)
+    expect(setup.route.data.type).toBe("home")
+  }
+  expect(app.captureCharFrame()).toContain("Earlier messages aren’t shown")
+  expect(traffic[0]).toEqual({ path: sdkCatalogPath, query: [["directory", location.directory]], body: undefined })
+  expect(traffic.slice(1)).toEqual(
+    phases.map(() => ({
+      path: sdkOpenPath,
+      query: [["directory", location.directory]],
+      body: { adapterID: "sdk-fixture", externalSessionID: sdkExactID },
+    })),
+  )
+})
+
+test("SDK catalog without eligible adapters keeps the staged external tab hidden", async () => {
+  const requested = Promise.withResolvers<void>()
+  await using setup = await renderSessionList(
+    [session("ses_native", "Native session", 1)],
+    (url) => {
+      if (url.pathname !== sdkCatalogPath) return undefined
+      requested.resolve()
+      return json({ location: sdkScope, data: { adapters: [] } })
+    },
+    { externalCatalog: true },
+  )
+  await requested.promise
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("Native session"))
+  expect(frame).not.toContain("External harnesses")
+  setup.app.mockInput.pressKey("t", { ctrl: true })
+  await setup.app.renderOnce()
+  expect(setup.app.captureCharFrame()).not.toContain("Choose a harness")
+})
+
+test("SDK reconnect at the same URL aborts a stale open without navigating or replaying it on the next server", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<AbortSignal>()
+  const secondCatalog = Promise.withResolvers<void>()
+  let opensOnSecond = 0
+  const nextEvents = createEventStream()
+  const next = createFetch((url) => {
+    if (url.pathname === sdkCatalogPath) {
+      secondCatalog.resolve()
+      return sdkCatalog("Second CLI")
+    }
+    if (url.pathname === sdkOpenPath) {
+      opensOnSecond++
+      return json(sdkBinding("ses_second"))
+    }
+  }, nextEvents)
+  await using setup = await renderSessionList(
+    [],
+    (url, request) => {
+      if (url.pathname === sdkCatalogPath) return sdkCatalog("First CLI")
+      if (url.pathname === sdkOpenPath) {
+        started.resolve(request.signal)
+        return pending.promise
+      }
+    },
+    {
+      externalCatalog: true,
+      service: { reconnect: async () => ({ api: createApi(next.fetch), url: "http://test" }), restart: async () => {} },
+    },
+  )
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  await reviewSDKSession(app, "First CLI")
+  app.mockInput.pressEnter()
+  const signal = await started.promise
+  setup.events.disconnect()
+  await secondCatalog.promise
+  await app.waitFor(() => signal.aborted)
+  pending.resolve(json(sdkBinding("ses_stale")))
+  await app.waitForFrame((frame) => frame.includes("Sessions") && frame.includes("External harnesses"))
+  expect(app.captureCharFrame()).not.toContain("ses_stale")
+  expect(opensOnSecond).toBe(0)
+  expect(setup.route.data.type).toBe("home")
+  await reviewSDKSession(app, "Second CLI")
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("ses_second"))
+  expect(opensOnSecond).toBe(1)
   expect(setup.route.data.type).toBe("home")
 })

@@ -9,15 +9,16 @@ type Harness = { id: string; label: string; canList: boolean }
 type Session = { id: string; title?: string; updated?: string }
 type Target = Scope & { harnessID: string; externalID: string }
 type Binding = Target & { sessionID: string; history: "available" | "unavailable" }
-type OpenResult = { type: "opened"; binding: Binding } | { type: "busy" | "not-found" | "unsupported" | "unavailable" }
+export type ExternalOpenFailure = { type: keyof typeof openErrors }
+type OpenResult = { type: "opened"; binding: Binding } | ExternalOpenFailure
 
-// A fixture seam, not a transport contract. Do not supply it in production until
-// the selected server advertises restore and the session view can guard first send.
+// The picker only verifies and displays a binding. Do not enable it in production
+// until session reads and the session view can enforce persisted read-only status.
 // Replace the source object when its server, project or capability changes.
 export type ExternalSessionSource = {
   scope: Scope
   harnesses: readonly Harness[]
-  list(
+  list?(
     request: Scope & { harnessID: string; cursor?: string },
     signal: AbortSignal,
   ): Promise<{ sessions: Session[]; next?: string }>
@@ -77,10 +78,11 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
   const [binding, setBinding] = createSignal<Binding>()
   const requests = new AbortController()
   const signal = requests.signal
+  const canList = () => props.harness.canList && props.source.list !== undefined
   onCleanup(() => requests.abort())
 
   async function load(cursor?: string) {
-    if (listing() || !props.harness.canList) return
+    if (listing() || !props.harness.canList || !props.source.list) return
     setListing(true)
     setListError(false)
     try {
@@ -127,12 +129,12 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
         value.externalID !== request.externalID ||
         !value.sessionID.trim()
       ) {
-        setOpenError("The server returned a different or incomplete binding. No session view was opened.")
+        setOpenError(openErrors["invalid-binding"])
         return
       }
       setBinding(value)
     } catch {
-      if (!signal.aborted) setOpenError("Could not verify the restore outcome. No session view was opened.")
+      if (!signal.aborted) setOpenError(openErrors.unknown)
     } finally {
       if (!signal.aborted) setOpening(false)
     }
@@ -153,7 +155,7 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
   const listStatus = () => {
     if (listing()) return "Loading sessions…"
     if (listError()) return "Could not list sessions. Refresh or enter an exact ID."
-    if (!props.harness.canList) return "This harness does not list sessions. Enter an exact ID."
+    if (!canList()) return "This harness does not list sessions. Enter an exact ID."
     return "No sessions in this project"
   }
   const back = { bind: "ctrl+b", title: "Back", group: "Dialog" } as const
@@ -179,7 +181,7 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
             <DialogSelect
               title={props.harness.label}
               placeholder="Search external sessions"
-              renderFilter={props.harness.canList}
+              renderFilter={canList()}
               options={options()}
               search={(query) => {
                 const needle = query.toLowerCase().trim()
@@ -211,7 +213,7 @@ function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: 
                   title: "refresh",
                   bind: "ctrl+g",
                   selection: "none",
-                  hidden: !props.harness.canList,
+                  hidden: !canList(),
                   onTrigger: () => void load(),
                 },
                 {
@@ -294,7 +296,17 @@ const openErrors = {
   busy: "This session is still open in its original harness. Close it there, then try again.",
   "not-found": "This exact session ID was not found. Go back to refresh or enter another ID.",
   unsupported: "This harness cannot restore this session.",
+  refused: "The harness refused to open this exact session ID.",
   unavailable: "This server does not offer external restore.",
+  "adapter-unavailable": "This harness no longer offers external restore in this project. Reopen Sessions to refresh.",
+  "unsupported-location": "External restore is available only in local project directories.",
+  "location-not-found": "The server could not resolve this project directory.",
+  "invalid-request": "The server could not accept this restore request. Check the exact session ID.",
+  unauthorized: "The selected server requires authentication. Reconnect to that server and try again.",
+  forbidden: "The selected server does not permit this restore request.",
+  unknown: "Could not verify the restore outcome. No prompt was sent. No session view was opened.",
+  "invalid-binding": "The server returned a different or incomplete binding. No session view was opened.",
+  stale: "The selected server or project changed. No session view was opened.",
 }
 
 function ExternalStatus(props: { message: string; error?: boolean; inset?: number }) {

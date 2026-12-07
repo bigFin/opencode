@@ -1,6 +1,16 @@
-import { createMemo, createResource, createSignal, onMount, Show, type JSX } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  type JSX,
+} from "solid-js"
 import path from "path"
-import type { SessionInfo } from "@opencode/client"
+import type { LocationRef, SessionInfo } from "@opencode/client"
 import { Project } from "@opencode/schema/project"
 import { TextAttributes, type RGBA } from "@opentui/core"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
@@ -25,26 +35,84 @@ import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { projectName } from "../util/project"
 import { useLocation } from "../context/location"
 import { DialogExternalSessionList, type ExternalSessionSource } from "./dialog-external-session-list"
+import { loadExternalSessionCatalog } from "./external-session-source"
 
-export function DialogSessionList(props: { external?: () => ExternalSessionSource | undefined }) {
+export function DialogSessionList(props: {
+  external?: () => ExternalSessionSource | undefined
+  // Fixture/integration opt-in only. The production command must not pass this
+  // until session reads and the TUI support persisted read-only bindings.
+  externalCatalog?: true
+}) {
   const dialog = useDialog()
+  const route = useRoute()
+  const data = useData()
+  const client = useClient()
+  const activeLocation = useLocation()
+  const pickerLocation = (): LocationRef =>
+    (route.data.type === "session" ? data.session.get(route.data.sessionID)?.location : undefined) ??
+    activeLocation.ref ??
+    data.location.default()
+
+  const directory = createMemo(() => {
+    const ref = pickerLocation()
+    if (ref.workspaceID === undefined && activeLocation.ref?.workspaceID === undefined) return ref.directory
+  })
+  const selection = createMemo(() => {
+    if (!props.externalCatalog || client.connection.status() !== "connected" || !client.url) return
+    const currentDirectory = directory()
+    const server = URL.parse(client.url)?.origin
+    if (currentDirectory && server) return { api: client.api, url: client.url, server, directory: currentDirectory }
+  })
+  const [catalog, setCatalog] = createSignal<ExternalSessionSource>()
+  createEffect(() => {
+    setCatalog(undefined)
+    const origin = selection()
+    if (!origin) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    onCleanup(() => controller.abort())
+    const selected = () =>
+      !signal.aborted && origin === selection() && origin.api === client.api && origin.url === client.url
+    void (async () => {
+      // Read the canonical Location from this SDK, not from a cache that could
+      // still describe a previous connection or omit a directory alias.
+      const info = await origin.api.location
+        .get({ location: { directory: origin.directory } }, { signal })
+        .catch(() => undefined)
+      if (!info?.project?.id || !selected()) return
+      const context = { api: origin.api, server: origin.server, directory: info.directory, projectID: info.project.id }
+      // Capability preflight cannot list sessions or start a harness.
+      const result = await loadExternalSessionCatalog(() => (selected() ? context : undefined), signal)
+      if (selected() && result.type === "ready") setCatalog(result.source)
+    })()
+  })
+
   const source = createMemo(() => {
-    // The caller must supply a capability for the currently selected server and project.
-    const source = props.external?.()
+    const source = props.external?.() ?? catalog()
     if (source?.scope.server.trim() && source.scope.project.trim()) return source
   })
+  const [selected, setSelected] = createSignal<ExternalSessionSource>()
+  const activeSource = () => (selected() === source() ? selected() : undefined)
+  createEffect(on(source, () => setSelected(undefined), { defer: true }))
   onMount(() => dialog.setSize("large"))
 
   return (
-    <Show when={source()} keyed fallback={<DialogOpenCodeSessionList />}>
-      {(source) => <DialogSessionSources source={source} />}
-    </Show>
+    <>
+      <Show when={source()}>
+        <SessionSourceTabs
+          active={!!activeSource()}
+          onSelect={(external) => setSelected(external ? source() : undefined)}
+        />
+      </Show>
+      <Show when={activeSource()} keyed fallback={<DialogOpenCodeSessionList pickerLocation={pickerLocation} />}>
+        {(source) => <DialogExternalSessionList source={source} />}
+      </Show>
+    </>
   )
 }
 
-function DialogSessionSources(props: { source: ExternalSessionSource }) {
+function SessionSourceTabs(props: { active: boolean; onSelect: (external: boolean) => void }) {
   const theme = useTheme().surface("dialog")
-  const [external, setExternal] = createSignal(false)
   Keymap.createLayer(() => ({
     mode: "modal",
     commands: [
@@ -52,38 +120,33 @@ function DialogSessionSources(props: { source: ExternalSessionSource }) {
         bind: "ctrl+t",
         title: "Switch session source",
         group: "Dialog",
-        run: () => void setExternal((current) => !current),
+        run: () => props.onSelect(!props.active),
       },
     ],
   }))
 
   return (
-    <>
-      <box flexDirection="row" gap={1} paddingLeft={DIALOG_LIST_INSET} alignItems="center">
-        <text
-          fg={external() ? theme.text.muted : theme.text.action.primary.focused}
-          bg={external() ? undefined : theme.background.action.primary.focused}
-          onMouseUp={() => setExternal(false)}
-        >
-          OpenCode
-        </text>
-        <text
-          fg={external() ? theme.text.action.primary.focused : theme.text.muted}
-          bg={external() ? theme.background.action.primary.focused : undefined}
-          onMouseUp={() => setExternal(true)}
-        >
-          External harnesses
-        </text>
-        <text fg={theme.text.muted}>ctrl+t</text>
-      </box>
-      <Show when={external()} fallback={<DialogOpenCodeSessionList />}>
-        <DialogExternalSessionList source={props.source} />
-      </Show>
-    </>
+    <box flexDirection="row" gap={1} paddingLeft={DIALOG_LIST_INSET} alignItems="center">
+      <text
+        fg={props.active ? theme.text.muted : theme.text.action.primary.focused}
+        bg={props.active ? undefined : theme.background.action.primary.focused}
+        onMouseUp={() => props.onSelect(false)}
+      >
+        OpenCode
+      </text>
+      <text
+        fg={props.active ? theme.text.action.primary.focused : theme.text.muted}
+        bg={props.active ? theme.background.action.primary.focused : undefined}
+        onMouseUp={() => props.onSelect(true)}
+      >
+        External harnesses
+      </text>
+      <text fg={theme.text.muted}>ctrl+t</text>
+    </box>
   )
 }
 
-function DialogOpenCodeSessionList() {
+function DialogOpenCodeSessionList(props: { pickerLocation: () => LocationRef }) {
   const dialog = useDialog()
   const route = useRoute()
   const data = useData()
@@ -103,10 +166,7 @@ function DialogOpenCodeSessionList() {
     initial: { allProjects: config.tabs?.scope !== "cwd" },
   })
   const allProjects = () => prefs.allProjects
-  const pickerLocation = () =>
-    (route.data.type === "session" ? data.session.get(route.data.sessionID)?.location : undefined) ??
-    activeLocation.ref ??
-    data.location.default()
+  const pickerLocation = props.pickerLocation
 
   const [searchResults, { mutate: setSearchResults }] = createResource(
     () => ({
