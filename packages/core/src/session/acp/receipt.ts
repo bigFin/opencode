@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 type Target = {
   readonly directory: string
@@ -12,6 +12,11 @@ export function exactTargetKey(target: Target) {
   if (!target.sessionId.trim()) throw new Error("ACP external session ID is blank")
   return JSON.stringify([target.directory, target.workspaceID ?? null, target.backendID, target.sessionId])
 }
+
+// The fence outlives its wrapper. Retain a digest rather than leaving another
+// plaintext copy of the external ID when the wrapper is deleted.
+export const firstSendReceiptKey = (canonicalTarget: string) =>
+  `acp-first-send-target/v1/${createHash("sha256").update(canonicalTarget).digest("hex")}`
 
 export function receiptCandidate(target: Target, now: number) {
   const key = `acp-existing-receipt/v1/${exactTargetKey(target)}`

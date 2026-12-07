@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { OpenCode } from "@opencode/client"
@@ -9,6 +10,7 @@ import { Provider } from "@opencode/core/provider"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
 import { connect } from "@opencode/core/session/acp/connection"
 import { makeFirstSend } from "@opencode/core/session/acp/first-send"
+import { exactTargetKey } from "@opencode/core/session/acp/receipt"
 import { RestoreRejection } from "@opencode/core/session/acp/restore-rejection"
 import { unmappedTools } from "@opencode/core/session/acp/tool"
 import { SessionInboxTable, SessionMessageTable } from "@opencode/core/session/sql"
@@ -201,6 +203,20 @@ it.live("freezes the draft, fences distinct confirmations across database connec
     yield* prompt(ordinary.id)
     expect(yield* first.db.select().from(SessionInboxTable).all()).toHaveLength(1)
     expect(yield* fixture.wire).toEqual(wire)
+    yield* Effect.promise(() => first.client.session.remove({ sessionID: input.sessionID }))
+    const recreated = yield* first.open(input.externalSessionID)
+    expect(recreated.sessionID).not.toBe(input.sessionID)
+    expect(yield* first.at(first.service.receipt(recreated.sessionID))).toEqual({
+      status: "prior-attempt",
+      outcome: "acknowledged",
+    })
+    expect(yield* first.at(first.service.review(recreated)).pipe(Effect.flip)).toMatchObject({
+      reason: "slot-unavailable",
+    })
+    expect((yield* fixture.wire).slice(wire.length).map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/resume",
+    ])
   }),
 )
 
@@ -228,7 +244,12 @@ it.live("fails closed without both wrapper claims and only reclaims an expired u
           })
         }
         const staleReview = yield* server.at(server.service.review(input))
-        const key = `acp-first-send/v1/${input.sessionID}`
+        const target = exactTargetKey({
+          directory: fixture.directory,
+          backendID: input.adapterID,
+          sessionId: input.externalSessionID,
+        })
+        const key = `acp-first-send-target/v1/${createHash("sha256").update(target).digest("hex")}`
         yield* server.db.$client.unsafe("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, 0, 0)", [
           key,
           JSON.stringify({ kind: "reserved", owner: "fixture-interrupted", until: Date.now() + 60_000 }),
@@ -261,7 +282,7 @@ it.live("fails closed without both wrapper claims and only reclaims an expired u
   }),
 )
 
-it.live("requires a fresh review after predispatch refusal and never retries a lost reply after reopening", () =>
+it.live("requires a fresh review after refusal and fences a lost reply after restart and wrapper recreation", () =>
   Effect.gen(function* () {
     const fixture = yield* project
     const saved = yield* Effect.scoped(
@@ -316,5 +337,82 @@ it.live("requires a fresh review after predispatch refusal and never retries a l
       "session/prompt", // dropped response
     ])
     expect(wire.at(-1)).toEqual({ journalAtPrompt: "attempted" })
+
+    yield* Effect.promise(() => server.client.session.remove({ sessionID: saved.input.sessionID }))
+    expect(yield* server.at(server.service.receipt(saved.input.sessionID)).pipe(Effect.flip)).toMatchObject({
+      reason: "unavailable",
+    })
+    const recreated = yield* server.open(saved.input.externalSessionID)
+    expect(recreated.sessionID).not.toBe(saved.input.sessionID)
+    expect(yield* server.at(server.service.receipt(recreated.sessionID))).toEqual({
+      status: "prior-attempt",
+      outcome: "unknown",
+    })
+    expect(yield* server.at(server.service.review(recreated)).pipe(Effect.flip)).toMatchObject({
+      reason: "slot-unavailable",
+    })
+    expect(
+      yield* server.at(server.service.confirm({ ...saved.fresh, sessionID: recreated.sessionID })).pipe(Effect.flip),
+    ).toMatchObject({ reason: "invalid-review" })
+    expect((yield* fixture.wire).slice(wire.length).map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/resume",
+    ])
+    const persisted = yield* server.db.$client.unsafe<{ key: string; value: string }>(
+      "SELECT key, value FROM kv WHERE key LIKE 'acp-first-send-target/v1/%'",
+    )
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0]?.key).toMatch(/^acp-first-send-target\/v1\/[a-f0-9]{64}$/)
+    expect(JSON.parse(persisted[0]!.value)).toEqual({
+      kind: "attempted",
+      owner: saved.fresh.reviewID,
+      wrapperID: saved.input.sessionID,
+    })
+
+    const different = yield* server.open(saved.input.externalSessionID.trimEnd())
+    expect(yield* server.at(server.service.receipt(different.sessionID))).toEqual({ status: "not-started" })
+    const review = yield* server.at(server.service.review(different))
+    yield* fixture.mode({ wrapper: different.sessionID })
+    expect(yield* server.at(server.service.confirm(review))).toEqual({ status: "acknowledged", stopReason: "end_turn" })
+    expect(
+      (yield* fixture.wire).filter((frame) => frame.method === "session/prompt").map((frame) => frame.params.sessionId),
+    ).toEqual([saved.input.externalSessionID, different.externalSessionID])
+
+    const ordinary = yield* Effect.promise(() =>
+      server.client.session.create({ location: { directory: fixture.directory } }),
+    )
+    yield* Effect.promise(() => server.client.session.remove({ sessionID: ordinary.id }))
+    const gone = yield* Effect.tryPromise(() => server.client.session.get({ sessionID: ordinary.id })).pipe(Effect.flip)
+    expect(gone).toMatchObject({ cause: { _tag: "SessionNotFoundError" } })
+  }),
+)
+
+it.live("fails closed on legacy receipts without attributing orphaned wrapper IDs to a target", () =>
+  Effect.gen(function* () {
+    const fixture = yield* project
+    const server = yield* fixture.start
+    const known = yield* server.open("Fixture:Legacy")
+    const other = yield* server.open("Fixture:Other")
+    yield* server.db.$client.unsafe("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, 0, 0)", [
+      `acp-first-send/v1/${known.sessionID}`,
+      JSON.stringify({ kind: "attempted", owner: "fixture-legacy" }),
+    ])
+    expect(yield* server.at(server.service.receipt(known.sessionID)).pipe(Effect.flip)).toMatchObject({
+      reason: "legacy-receipt",
+    })
+    expect(yield* server.at(server.service.review(known)).pipe(Effect.flip)).toMatchObject({ reason: "legacy-receipt" })
+    expect(yield* server.at(server.service.receipt(other.sessionID))).toEqual({ status: "not-started" })
+    const review = yield* server.at(server.service.review(other))
+    yield* Effect.promise(() => server.client.session.remove({ sessionID: known.sessionID }))
+    const reborn = yield* server.open(known.externalSessionID)
+    expect(yield* server.at(server.service.receipt(reborn.sessionID)).pipe(Effect.flip)).toMatchObject({
+      reason: "legacy-receipt",
+    })
+    expect(yield* server.at(server.service.confirm(review)).pipe(Effect.flip)).toMatchObject({
+      reason: "legacy-receipt",
+    })
+    expect((yield* fixture.wire).map((frame) => frame.method)).toEqual(
+      Array.from({ length: 3 }, () => ["initialize", "session/resume"]).flat(),
+    )
   }),
 )

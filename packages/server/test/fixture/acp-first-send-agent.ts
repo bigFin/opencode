@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
 import { appendFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 
@@ -32,10 +33,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (resumed === undefined || frame.params.sessionId !== resumed || !mode.wrapper)
         throw new Error("Unexpected fixture prompt")
       using db = new Database("first-send.sqlite", { readonly: true })
+      const target = db
+        .query<{ external_target: string | null }, [string]>("SELECT external_target FROM session_v2 WHERE id = ?")
+        .get(mode.wrapper)?.external_target
+      if (!target) throw new Error("Missing fixture binding")
       const row = db
         .query<{ value: string }, [string]>("SELECT value FROM kv WHERE key = ?")
-        .get(`acp-first-send/v1/${mode.wrapper}`)
-      const journalAtPrompt = row && JSON.parse(row.value).kind
+        .get(`acp-first-send-target/v1/${createHash("sha256").update(target).digest("hex")}`)
+      const journal = row && JSON.parse(row.value)
+      const journalAtPrompt = journal?.wrapperID === mode.wrapper ? journal.kind : undefined
       record({ journalAtPrompt })
       if (journalAtPrompt !== "attempted") throw new Error("No committed attempt at the wire boundary")
       if (mode.turn === "lost") process.exit(0)

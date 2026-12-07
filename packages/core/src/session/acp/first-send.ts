@@ -11,7 +11,7 @@ import type { SessionSchema } from "../schema.js"
 import { SessionTable } from "../sql.js"
 import { AcpBackend } from "./backend.js"
 import { openExistingPeer, promptExistingOnce, SETUP_MS } from "./peer.js"
-import { exactTargetKey } from "./receipt.js"
+import { exactTargetKey, firstSendReceiptKey } from "./receipt.js"
 import { RestoreRejection } from "./restore-rejection.js"
 
 const REVIEW_MS = 120_000
@@ -23,8 +23,14 @@ const StopReason = Schema.Literals(["end_turn", "max_tokens", "max_turn_requests
 const decodeStopReason = Schema.decodeUnknownOption(StopReason)
 const State = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("reserved"), owner: Schema.String, until: Schema.Finite }),
-  Schema.Struct({ kind: Schema.Literals(["released", "attempted"]), owner: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal("acknowledged"), owner: Schema.String, stopReason: StopReason }),
+  Schema.Struct({ kind: Schema.Literal("released"), owner: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("attempted"), owner: Schema.String, wrapperID: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("acknowledged"),
+    owner: Schema.String,
+    wrapperID: Schema.String,
+    stopReason: StopReason,
+  }),
 ])
 type State = typeof State.Type
 const decodeState = Schema.decodeUnknownEffect(Schema.fromJsonString(State))
@@ -46,6 +52,7 @@ type Review = Draft & {
 export type Receipt =
   | { readonly status: "not-started" | "reserved" | "not-attempted" | "unknown" }
   | { readonly status: "acknowledged"; readonly stopReason: typeof StopReason.Type }
+  | { readonly status: "prior-attempt"; readonly outcome: "unknown" | "acknowledged" }
 
 export class FirstSendError extends Data.TaggedError("SessionAcp.FirstSendError")<{
   readonly reason:
@@ -54,13 +61,23 @@ export class FirstSendError extends Data.TaggedError("SessionAcp.FirstSendError"
     | "unavailable"
     | "review-limit"
     | "slot-unavailable"
+    | "legacy-receipt"
     | "setup-failed"
     | RestoreRejection["reason"]
 }> {}
 
-const receiptKey = (id: SessionSchema.ID) => `acp-first-send/v1/${id}`
+const legacyPrefix = "acp-first-send/v1/"
+// The previous internal build wrote only wrapper IDs. A surviving wrapper
+// limits the ambiguity to its bound target; an orphan cannot be attributed.
+// Do not silently reset either case or rewrite speculative identity data.
+const noLegacyReceipt = (target: string) => sql`NOT EXISTS (
+  SELECT 1 FROM ${KVTable} AS legacy
+  LEFT JOIN ${SessionTable} AS former ON former.id = substr(legacy.key, ${legacyPrefix.length + 1})
+  WHERE legacy.key GLOB ${`${legacyPrefix}*`}
+    AND (former.external_target IS NULL OR former.external_target = ${target})
+)`
 
-function status(state: State | undefined, now: number): Receipt {
+function status(state: State | undefined, now: number, wrapperID: SessionSchema.ID): Receipt {
   switch (state?.kind) {
     case undefined:
       return { status: "not-started" }
@@ -70,9 +87,11 @@ function status(state: State | undefined, now: number): Receipt {
       return { status: "not-attempted" }
     case "attempted":
       // Includes an in-flight call and an interrupted process. Neither is safe to retry.
-      return { status: "unknown" }
+      return state.wrapperID === wrapperID ? { status: "unknown" } : { status: "prior-attempt", outcome: "unknown" }
     case "acknowledged":
-      return { status: "acknowledged", stopReason: state.stopReason }
+      return state.wrapperID === wrapperID
+        ? { status: "acknowledged", stopReason: state.stopReason }
+        : { status: "prior-attempt", outcome: "acknowledged" }
   }
 }
 
@@ -122,24 +141,32 @@ export const makeFirstSend = Effect.gen(function* () {
       eq(SessionTable.project_id, scope.projectID),
       isNull(SessionTable.workspace_id),
     )
-    const key = receiptKey(id)
     const row = yield* db
-      .select({ target: SessionTable.external_target, raw: sql<string | null>`${KVTable.value}` })
+      .select({ target: SessionTable.external_target })
       .from(SessionTable)
-      .leftJoin(KVTable, eq(KVTable.key, key))
       .where(placement)
       .get()
       .pipe(Effect.orDie, Effect.withTracerEnabled(false))
     if (!row?.target) return yield* new FirstSendError({ reason: "unavailable" })
     const target = row.target
-    const state =
-      row.raw === null
-        ? undefined
-        : yield* decodeState(row.raw).pipe(Effect.mapError(() => new FirstSendError({ reason: "unavailable" })))
-    // Recheck the marker, binding and placement in the same statement as any
-    // reservation or attempt transition. No database lock spans ACP I/O.
+    const key = firstSendReceiptKey(target)
     const bound = sql`EXISTS (SELECT 1 FROM ${SessionTable} WHERE ${placement} AND ${SessionTable.external_target} = ${target})`
-    return { scope, target, raw: row.raw, key, state, bound }
+    const legacyClear = noLegacyReceipt(target)
+    const receipt = yield* db
+      .get<{ raw: string | null; legacy: number }>(
+        sql`
+      SELECT (SELECT value FROM ${KVTable} WHERE key = ${key}) AS raw, NOT ${legacyClear} AS legacy
+      WHERE ${bound}
+    `,
+      )
+      .pipe(Effect.orDie, Effect.withTracerEnabled(false))
+    if (!receipt) return yield* new FirstSendError({ reason: "unavailable" })
+    if (receipt.legacy) return yield* new FirstSendError({ reason: "legacy-receipt" })
+    const state =
+      receipt.raw === null
+        ? undefined
+        : yield* decodeState(receipt.raw).pipe(Effect.mapError(() => new FirstSendError({ reason: "unavailable" })))
+    return { scope, target, raw: receipt.raw, key, state, bound, legacyClear }
   })
 
   const selected = Effect.fnUntraced(function* (destination: Destination) {
@@ -158,12 +185,16 @@ export const makeFirstSend = Effect.gen(function* () {
     return { ...binding, backend }
   })
 
+  // Only the transition that grants dispatch requires the original wrapper to
+  // still be bound. Release and acknowledgement settle the target's own CAS
+  // slot even if the wrapper was deleted while the peer was open.
   const update = (input: Effect.Success<ReturnType<typeof load>>, from: string, to: State, now: number) =>
     db
       .get(
         sql`
       UPDATE ${KVTable} SET value = ${JSON.stringify(to)}, time_updated = ${now}
-      WHERE key = ${input.key} AND value = ${from} AND ${input.bound}
+      WHERE key = ${input.key} AND value = ${from}
+        ${to.kind === "attempted" ? sql`AND ${input.bound} AND ${input.legacyClear}` : sql.empty()}
       RETURNING key
     `,
       )
@@ -180,7 +211,8 @@ export const makeFirstSend = Effect.gen(function* () {
         return yield* new FirstSendError({ reason: "invalid-draft" })
       const binding = yield* selected(input)
       const now = yield* Clock.currentTimeMillis
-      if (!retryable(status(binding.state, now))) return yield* new FirstSendError({ reason: "slot-unavailable" })
+      if (!retryable(status(binding.state, now, input.sessionID)))
+        return yield* new FirstSendError({ reason: "slot-unavailable" })
       for (const [id, saved] of reviews) if (saved.review.expiresAt <= now) reviews.delete(id)
       if (reviews.size >= MAX_REVIEWS) return yield* new FirstSendError({ reason: "review-limit" })
       const review = Object.freeze({
@@ -230,19 +262,19 @@ export const makeFirstSend = Effect.gen(function* () {
         started >= draft.expiresAt ||
         binding.target !== saved.target ||
         binding.raw !== saved.previous ||
-        !retryable(status(binding.state, started))
+        !retryable(status(binding.state, started, draft.sessionID))
       )
         return yield* new FirstSendError({ reason: "slot-unavailable" })
 
       const owner = draft.reviewID
       const reservation = JSON.stringify({ kind: "reserved", owner, until: started + RESERVATION_MS } satisfies State)
-      const attempted = { kind: "attempted", owner } as const
+      const attempted = { kind: "attempted", owner, wrapperID: draft.sessionID } as const
       const reserve = db
         .get(
           sql`
         INSERT INTO ${KVTable} (key, value, time_created, time_updated)
         SELECT ${binding.key}, ${reservation}, ${started}, ${started}
-        WHERE ${binding.bound} AND (${saved.previous} IS NULL OR
+        WHERE ${binding.bound} AND ${binding.legacyClear} AND (${saved.previous} IS NULL OR
           EXISTS (SELECT 1 FROM ${KVTable} WHERE key = ${binding.key} AND value = ${saved.previous}))
         ON CONFLICT (key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated
           WHERE ${KVTable}.value = ${saved.previous}
@@ -313,7 +345,7 @@ export const makeFirstSend = Effect.gen(function* () {
               const completed = yield* update(
                 binding,
                 JSON.stringify(attempted),
-                { kind: "acknowledged", owner, stopReason: stopReason.value },
+                { ...attempted, kind: "acknowledged", stopReason: stopReason.value },
                 yield* Clock.currentTimeMillis,
               )
               return completed
@@ -327,7 +359,7 @@ export const makeFirstSend = Effect.gen(function* () {
 
     receipt: Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const binding = yield* load(sessionID)
-      return status(binding.state, yield* Clock.currentTimeMillis)
+      return status(binding.state, yield* Clock.currentTimeMillis, sessionID)
     }),
   }
 })
