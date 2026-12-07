@@ -55,6 +55,7 @@ import { SessionAcpTurn } from "../acp/turn.js"
 import { splitInput, transcript } from "../acp/history.js"
 import { AcpBackend } from "../acp/backend.js"
 import { backendOf } from "../acp/mapping.js"
+import { isReadOnly } from "../acp/read-only.js"
 
 const ACP_INSTRUCTION_KEYS = new Set(["core/instructions", "core/reference-guidance", "core/agent"])
 const isAcpInstructionKey = (key: string) => ACP_INSTRUCTION_KEYS.has(key) || key.startsWith("api/")
@@ -158,6 +159,7 @@ const layer = Layer.effect(
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
+      if (yield* isReadOnly(db, sessionID)) return DrainResult.Complete()
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs

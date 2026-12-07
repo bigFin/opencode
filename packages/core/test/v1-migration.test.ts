@@ -54,6 +54,8 @@ const session = (
   summary_files: null,
   summary_diffs: null,
   metadata: null,
+  external_read_only: false,
+  external_target: null,
   cost: 99,
   tokens_input: 99,
   tokens_output: 99,

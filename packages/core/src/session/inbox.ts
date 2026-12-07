@@ -22,6 +22,7 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { isReadOnly } from "./acp/read-only.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
@@ -195,6 +196,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
   }) {
+    if (yield* isReadOnly(db, request.sessionID)) return yield* new LifecycleConflict({ id: request.id })
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
     const admitted = yield* bus
@@ -230,6 +232,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly sessionID: SessionSchema.ID
     readonly delivery: Delivery
   }) {
+    if (yield* isReadOnly(db, input.sessionID)) return yield* new LifecycleConflict({ id: input.id })
     return yield* serialized(
       input.sessionID,
       Effect.gen(function* () {

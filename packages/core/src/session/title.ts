@@ -19,6 +19,7 @@ import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
 import { AcpBackend } from "./acp/backend.js"
 import { generateTitle } from "./acp/title.js"
+import { isReadOnly } from "./acp/read-only.js"
 import { Environment } from "../environment/index.js"
 import { Environments } from "../environments.js"
 import { Flag } from "../flag.js"
@@ -180,6 +181,7 @@ export const layer = Layer.effect(
       )
       const session = yield* store.get(sessionID)
       if (!session) return
+      if (yield* isReadOnly(db, sessionID)) return
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
       if (!firstUser) return
       const currentTitle = session.title && !isUntitled(session) ? session.title : undefined

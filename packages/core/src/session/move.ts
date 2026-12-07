@@ -23,6 +23,7 @@ import { SessionModelTransport } from "./model-transport.js"
 import { SessionProjector } from "./projector.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionStore } from "./store.js"
+import { requireOrdinary } from "./acp/read-only.js"
 
 export class DestinationNotFoundError extends Schema.TaggedError<DestinationNotFoundError>()(
   "Session.DestinationNotFoundError",
@@ -121,6 +122,7 @@ const layer = Layer.effect(
     const service: Interface = Service.of({
       move: Effect.fn("SessionMove.move")(function* (input) {
         const session = yield* get(input.sessionID)
+        yield* requireOrdinary(database.db, session.id)
         const destination = yield* resolveDestination(session, input)
         // Probe outside the inbox lock so cancellation remains available during initialization.
         const unavailable = yield* sourceUnavailable(session)

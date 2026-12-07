@@ -33,6 +33,7 @@ import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
+import { requireOrdinary, requireWritable } from "./acp/read-only.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -62,7 +63,9 @@ export const make = Effect.fn("Session.make")(function* () {
   const requireOpen = (session: SessionSchema.Info) =>
     CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
       ? Effect.fail(new ClosedError({ sessionID: session.id }))
-      : Effect.void
+      : requireWritable(database.db, session.id)
+  const getOrdinary = (sessionID: SessionSchema.ID) =>
+    get(sessionID).pipe(Effect.tap(() => requireOrdinary(database.db, sessionID)))
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
     const stored = yield* store.message(messageID)
     return stored?.sessionID === sessionID ? stored.message : undefined
@@ -78,16 +81,16 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* bus.publish(SessionEvent.Viewed, { sessionID, idle: input.idle })
   })
   const rename = Effect.fn("Session.rename")(function* (sessionID: SessionSchema.ID, input: { title: string }) {
-    yield* get(sessionID)
+    yield* getOrdinary(sessionID)
     yield* bus.publish(SessionEvent.Renamed, { sessionID, title: input.title })
   })
   const archive = Effect.fn("Session.archive")(function* (sessionID: SessionSchema.ID) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (session.time.archived) return
     yield* bus.publish(SessionEvent.Archived, { sessionID })
   })
   const unarchive = Effect.fn("Session.unarchive")(function* (sessionID: SessionSchema.ID) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (!session.time.archived) return
     yield* bus.publish(SessionEvent.Unarchived, { sessionID })
   })
@@ -95,21 +98,21 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { metadata: SessionSchema.Metadata },
   ) {
-    yield* get(sessionID)
+    yield* getOrdinary(sessionID)
     yield* bus.publish(SessionEvent.MetadataUpdated, { sessionID, metadata: input.metadata })
   })
   const setPermissions = Effect.fn("Session.setPermissions")(function* (
     sessionID: SessionSchema.ID,
     input: { permissions: Permission.Ruleset },
   ) {
-    yield* get(sessionID)
+    yield* getOrdinary(sessionID)
     yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
   })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,
     input: { agent: Agent.ID },
   ) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     // Without a stored agent the Session runs as its Location's default, which its last step records.
     const current =
       session.agent ??
@@ -121,7 +124,7 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { model: Model.Ref },
   ) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (
       session.model?.providerID === input.model.providerID &&
       session.model.id === input.model.id &&
@@ -138,7 +141,8 @@ export const make = Effect.fn("Session.make")(function* () {
       readonly sessionID: SessionSchema.ID
     }) => Effect.Effect<void, SessionInbox.LifecycleConflict>,
   ) =>
-    mutation({ sessionID, id: inboxID }).pipe(
+    requireOrdinary(database.db, sessionID).pipe(
+      Effect.andThen(mutation({ sessionID, id: inboxID })),
       Effect.catchTag("SessionInbox.LifecycleConflict", () =>
         Effect.gen(function* () {
           yield* get(sessionID)
@@ -308,7 +312,7 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* requireOpen(session)
     yield* execution.resume(sessionID)
   })
-  const admitSynthetic = SessionSynthetic.make(store, admission, execution.wake)
+  const admitSynthetic = SessionSynthetic.make(database.db, store, admission, execution.wake)
   const synthetic = (sessionID: SessionSchema.ID, input: Omit<Parameters<typeof admitSynthetic>[0], "sessionID">) =>
     admitSynthetic({ ...input, sessionID })
   const interrupt = Effect.fn("Session.interrupt")(
@@ -319,7 +323,7 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { messageID: SessionMessage.ID; files?: boolean; beforeRestore?: Effect.Effect<void> },
   ) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.stage({
       session,
@@ -335,7 +339,7 @@ export const make = Effect.fn("Session.make")(function* () {
     )
   })
   const clear = Effect.fn("Session.revert.clear")(function* (sessionID: SessionSchema.ID) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
     yield* SessionRevert.clear(session).pipe(
       Effect.provideService(Instance.Service, instances),
@@ -344,7 +348,7 @@ export const make = Effect.fn("Session.make")(function* () {
     return yield* execution.wake(sessionID)
   })
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
-    const session = yield* get(sessionID)
+    const session = yield* getOrdinary(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.commit(bus, session)
   })

@@ -284,7 +284,14 @@ const layer = Layer.effect(
         yield* db
           .update(SessionTable)
           .set({ time_suspended: Date.now(), time_updated: sql`${SessionTable.time_updated}` })
-          .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.time_suspended)))
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              isNull(SessionTable.time_suspended),
+              eq(SessionTable.external_read_only, false),
+              isNull(SessionTable.external_target),
+            ),
+          )
           .run()
           .pipe(Effect.orDie)
       }),

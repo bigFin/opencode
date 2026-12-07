@@ -29,6 +29,7 @@ import automationEventPosition from "@opencode/core/database/migration/202611161
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import externalWrapperMigration from "@opencode/core/database/migration/20261207220945_acp_external_wrapper"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -72,6 +73,32 @@ const parkedClient = (arrived: Deferred.Deferred<void>, gate: Deferred.Deferred<
   ).pipe(Layer.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true })), Layer.provide(Reactivity.layer))
 
 describe("DatabaseMigration", () => {
+  test("adds external binding uniqueness without closing or merging existing sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_first'), ('ses_second')`)
+        yield* DatabaseMigration.applyOnly(db, [externalWrapperMigration])
+        expect(yield* db.all(sql`SELECT * FROM session_v2 ORDER BY id`)).toEqual([
+          { id: "ses_first", external_read_only: 0, external_target: null },
+          { id: "ses_second", external_read_only: 0, external_target: null },
+        ])
+        yield* db.run(
+          sql`UPDATE session_v2 SET external_read_only = 1, external_target = 'exact' WHERE id = 'ses_first'`,
+        )
+        yield* db.run(
+          sql`UPDATE OR IGNORE session_v2 SET external_read_only = 1, external_target = 'exact' WHERE id = 'ses_second'`,
+        )
+        expect(yield* db.get(sql`SELECT * FROM session_v2 WHERE id = 'ses_second'`)).toEqual({
+          id: "ses_second",
+          external_read_only: 0,
+          external_target: null,
+        })
+      }),
+    )
+  })
+
   test("never runs raw PRAGMA foreign_keys inside migrations", () => {
     const rawPragma = /pragma\s+(?:\w+\.)?foreign_keys\b/i
     for (const migration of migrations) {

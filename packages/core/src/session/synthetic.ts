@@ -6,8 +6,11 @@ import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 import type { SessionStore } from "./store.js"
+import type { Database } from "../database/database.js"
+import { requireOrdinary } from "./acp/read-only.js"
 
 export const make = (
+  db: Database.Interface["db"],
   store: SessionStore.Interface,
   inbox: SessionInbox.Interface,
   wake: (id: SessionSchema.ID) => Effect.Effect<void>,
@@ -26,6 +29,7 @@ export const make = (
       .get(sessionID)
       .pipe(Effect.flatMap((session) => (session ? Effect.succeed(session) : new NotFoundError({ sessionID }))))
     yield* get
+    yield* requireOrdinary(db, sessionID)
     const id = input.id ?? SessionMessage.ID.create()
     const admitted = yield* inbox
       .admit({

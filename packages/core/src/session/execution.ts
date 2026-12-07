@@ -16,6 +16,7 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
+import { isReadOnly } from "./acp/read-only.js"
 
 export interface Interface {
   /** Snapshots active execution owned by this process. */
@@ -95,8 +96,11 @@ export const layer = Layer.effect(
       coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
     } = {}
     const wake = (sessionID: SessionSchema.ID) =>
-      Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
-    const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, wake), scope)
+      Effect.gen(function* () {
+        if (yield* isReadOnly(db, sessionID)) return
+        yield* holder.coordinator?.wake(sessionID) ?? Effect.void
+      })
+    const background = CodeModeJob.make(jobs, SessionSynthetic.make(db, store, inbox, wake), scope)
     const subagentReport = SubagentReport.make({
       store,
       jobs,
@@ -126,6 +130,10 @@ export const layer = Layer.effect(
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+      if (yield* isReadOnly(db, sessionID)) {
+        yield* store.release(sessionID)
+        return
+      }
       const result = yield* SessionRunner.Service.use((runner) =>
         runner.drain({
           sessionID,
@@ -199,6 +207,7 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
+          if (yield* isReadOnly(db, sessionID)) return false
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
           const interrupted = yield* stop(sessionID, "user")
@@ -215,8 +224,9 @@ export const layer = Layer.effect(
           if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
           return interrupted
         }),
-      resume: coordinator.run,
-      wake: coordinator.wake,
+      resume: (id, options) =>
+        isReadOnly(db, id).pipe(Effect.flatMap((bound) => (bound ? store.release(id) : coordinator.run(id, options)))),
+      wake,
       awaitIdle: coordinator.awaitIdle,
     })
   }),

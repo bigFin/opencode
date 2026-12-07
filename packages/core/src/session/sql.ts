@@ -48,6 +48,8 @@ export const SessionTable = sqliteTable(
     summary_files: integer(),
     summary_diffs: text({ mode: "json" }).$type<FileDiff.LegacyInfo[]>(),
     metadata: text({ mode: "json" }).$type<Session.Metadata>(),
+    external_read_only: integer({ mode: "boolean" }).notNull().default(false),
+    external_target: text(),
     cost: real().notNull().default(0),
     tokens_input: integer().notNull().default(0),
     tokens_output: integer().notNull().default(0),
@@ -75,6 +77,7 @@ export const SessionTable = sqliteTable(
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
+    uniqueIndex("session_v2_external_target_idx").on(table.external_target),
     index("session_v2_workspace_idx").on(table.workspace_id),
     index("session_v2_parent_time_updated_idx").on(table.parent_id, table.time_updated),
     index("session_v2_time_suspended_idx")

@@ -8,14 +8,13 @@ type Target = {
 }
 
 // A private receipt is not an OpenCode Session ID, a writer lease, or a recovery cursor.
-export function receiptCandidate(target: Target, now: number) {
+export function exactTargetKey(target: Target) {
   if (!target.sessionId.trim()) throw new Error("ACP external session ID is blank")
-  const key = `acp-existing-receipt/v1/${JSON.stringify([
-    target.directory,
-    target.workspaceID ?? null,
-    target.backendID,
-    target.sessionId,
-  ])}`
+  return JSON.stringify([target.directory, target.workspaceID ?? null, target.backendID, target.sessionId])
+}
+
+export function receiptCandidate(target: Target, now: number) {
+  const key = `acp-existing-receipt/v1/${exactTargetKey(target)}`
   return [key, JSON.stringify(randomUUID()), now, now] as const
 }
 

@@ -30,6 +30,7 @@ import { SessionAcpPermission } from "./permission.js"
 import { Location } from "../../location.js"
 import { LocationServiceMap } from "../../location-service-map.js"
 import { generateTitle } from "./title.js"
+import { isReadOnly } from "./read-only.js"
 import {
   openExistingPeer,
   prepareOrdinaryPeer,
@@ -244,6 +245,8 @@ export const make = Effect.gen(function* () {
     Effect.forkScoped({ startImmediately: true }),
   )
   const execute = Effect.fn("SessionAcpTurn.run")(function* (input: Input | (BoundInput & { cwd: string })) {
+    if (yield* isReadOnly(db, input.sessionID))
+      return yield* new StepFailedError({ error: { type: "unknown", message: "External session is read-only" } })
     const assistantMessageID = SessionMessage.ID.create()
     const started = yield* Clock.currentTimeMillis
     const start = yield* snapshots.capture()
@@ -283,7 +286,8 @@ export const make = Effect.gen(function* () {
     const writes = orderedWrites()
     const enqueue = (effect: Effect.Effect<unknown>) => writes.enqueue(() => runEffect(effect))
     let task:
-      Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }> | undefined
+      | Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }>
+      | undefined
     let boundPeer: Peer | undefined
     let produced = false
 
@@ -561,6 +565,12 @@ export const make = Effect.gen(function* () {
   }, Effect.scoped)
 
   const compact = Effect.fn("SessionAcpTurn.compact")(function* (input: CompactInput) {
+    if (yield* isReadOnly(db, input.sessionID))
+      return {
+        status: "failed" as const,
+        error: { type: "compaction.unavailable" as const, message: "Compaction is unavailable for external sessions" },
+        recoverable: false as const,
+      }
     const key = mappingKey(input.sessionID, input.backend.id)
     const hasHistory = input.history.some(
       (message) => message.type === "user" || message.type === "assistant" || message.type === "compaction",
@@ -728,6 +738,7 @@ export const make = Effect.gen(function* () {
   }, Effect.scoped)
 
   const title = Effect.fn("SessionAcpTurn.title")(function* (input: TitleInput) {
+    if (yield* isReadOnly(db, input.sessionID)) return
     const generated = yield* generateTitle(input)
     if (!generated) return
     const expectedSequence = (yield* Bus.latestSequence(db, input.sessionID)) + 1

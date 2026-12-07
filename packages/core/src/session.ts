@@ -74,6 +74,7 @@ import type { Environment } from "./environment/index.js"
 import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import { requireOrdinary } from "./session/acp/read-only.js"
 
 // get project -> project.locations
 //
@@ -313,6 +314,7 @@ const layer = Layer.effect(
         if (recorded) return recorded
         const parent = input.parentID ? yield* store.get(input.parentID) : undefined
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
+        if (parent) yield* requireOrdinary(db, parent.id)
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
@@ -364,6 +366,7 @@ const layer = Layer.effect(
       }),
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
+        yield* requireOrdinary(db, parent.id)
         const boundary = yield* db
           .select({ id: SessionMessageTable.id })
           .from(SessionMessageTable)
@@ -419,7 +422,10 @@ const layer = Layer.effect(
       get: sessions.operations.get,
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
-        if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
+        if (input.variables !== undefined) {
+          yield* requireOrdinary(db, input.sessionID)
+          yield* environments.set(input.sessionID, input.variables)
+        }
         return yield* environments.get(input.sessionID)
       }),
       view: (input) => sessions.operations.view(input.sessionID, input),
@@ -519,6 +525,7 @@ const layer = Layer.effect(
       prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* result.get(input.sessionID)
+        yield* requireOrdinary(db, session.id)
         const { sessionID: _, ...rest } = input
         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
           Effect.provideService(Instance.Service, instances),
@@ -529,6 +536,7 @@ const layer = Layer.effect(
       }),
       command: Effect.fn("Session.command")(function* (input) {
         const session = yield* result.get(input.sessionID)
+        yield* requireOrdinary(db, session.id)
         return yield* SessionCommand.execute({ ...input, session }).pipe(
           Effect.provideService(Instance.Service, instances),
         )
@@ -548,6 +556,7 @@ const layer = Layer.effect(
       }),
       setCwd: Effect.fn("Session.setCwd")(function* (input) {
         yield* result.get(input.sessionID)
+        yield* requireOrdinary(db, input.sessionID)
         yield* SessionCwd.write(db, input.sessionID, input.cwd)
       }),
       move: moves.move,
@@ -556,6 +565,7 @@ const layer = Layer.effect(
       active: execution.active,
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
+        yield* requireOrdinary(db, sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })
         if (backgrounded.length === 0) return
         yield* result

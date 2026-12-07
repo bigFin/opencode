@@ -34,6 +34,7 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
 import { KVTable } from "../kv/sql.js"
 import { legacyMappingKey, mappingPrefix } from "./acp/mapping.js"
+import { creationMarker, requireWritable } from "./acp/read-only.js"
 import { prefixEnd } from "../kv.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -953,7 +954,24 @@ const layer = Layer.effectDiscard(
     )
     yield* Effect.forEach(
       SessionEvent.DurableDefinitions,
-      (definition) => bus.project(definition, (event) => projectSession(db, repl, event)),
+      (definition) =>
+        bus.project(definition, (event) =>
+          Effect.gen(function* () {
+            // Also protect direct publications and replay that do not pass through Session handles.
+            if (
+              event.type !== SessionEvent.Created.type &&
+              event.type !== SessionEvent.Deleted.type &&
+              event.type !== SessionEvent.Viewed.type
+            )
+              yield* requireWritable(db, event.data.sessionID).pipe(Effect.orDie)
+            if (
+              (event.type === SessionEvent.Created.type || event.type === SessionEvent.Forked.type) &&
+              event.data.parentID
+            )
+              yield* requireWritable(db, event.data.parentID).pipe(Effect.orDie)
+            yield* projectSession(db, repl, event)
+          }),
+        ),
       { discard: true },
     )
     yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded]).pipe(
@@ -992,6 +1010,7 @@ function projectSession(
             agent: event.data.agent,
             model: event.data.model,
             metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
+            external_read_only: event.metadata?.[creationMarker] === true,
             permission: event.data.permissions,
             version: event.data.version,
             time_created: event.created,

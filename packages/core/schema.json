@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "e91c71cd-718f-4ab8-b3d9-8ff190e66ec0",
+  "id": "3abf4d3e-66f1-4aeb-b0c5-03eb188b3c9f",
   "prevIds": [
-    "299f6f56-af17-451c-beb0-4ed58576b901"
+    "e91c71cd-718f-4ab8-b3d9-8ff190e66ec0"
   ],
   "ddl": [
     {
@@ -2167,6 +2167,26 @@
       "table": "session_v2"
     },
     {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "external_read_only",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "external_target",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
       "type": "real",
       "notNull": true,
       "autoincrement": false,
@@ -3434,6 +3454,20 @@
       "where": null,
       "origin": "manual",
       "name": "session_v2_project_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "external_target",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "name": "session_v2_external_target_idx",
       "entityType": "indexes",
       "table": "session_v2"
     },

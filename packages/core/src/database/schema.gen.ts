@@ -334,6 +334,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`summary_files\` integer,
           \`summary_diffs\` text,
           \`metadata\` text,
+          \`external_read_only\` integer DEFAULT false NOT NULL,
+          \`external_target\` text,
           \`cost\` real DEFAULT 0 NOT NULL,
           \`tokens_input\` integer DEFAULT 0 NOT NULL,
           \`tokens_output\` integer DEFAULT 0 NOT NULL,
@@ -428,6 +430,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         `CREATE INDEX \`session_part_session_message_idx\` ON \`session_part\` (\`session_id\`,\`message_id\`,\`ordinal\`);`,
       )
       yield* tx.run(`CREATE INDEX \`session_v2_project_idx\` ON \`session_v2\` (\`project_id\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`session_v2_external_target_idx\` ON \`session_v2\` (\`external_target\`);`)
       yield* tx.run(`CREATE INDEX \`session_v2_workspace_idx\` ON \`session_v2\` (\`workspace_id\`);`)
       yield* tx.run(
         `CREATE INDEX \`session_v2_parent_time_updated_idx\` ON \`session_v2\` (\`parent_id\`,\`time_updated\`);`,

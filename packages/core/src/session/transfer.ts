@@ -20,6 +20,7 @@ import { AbsolutePath, RelativePath } from "../schema.js"
 import { Session } from "../session.js"
 import { Slug } from "../util/slug.js"
 import { backendOf } from "./acp/mapping.js"
+import { requireOrdinary } from "./acp/read-only.js"
 import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
@@ -66,6 +67,7 @@ const layer = Layer.effect(
 
     return Service.of({
       export: Effect.fn("SessionTransfer.export")(function* (input) {
+        yield* requireOrdinary(db, input.sessionID)
         const data = {
           info: yield* sessions.get(input.sessionID),
           messages: (yield* sessions.messages({ sessionID: input.sessionID, order: "asc" })).filter(isSettled),
@@ -83,8 +85,7 @@ const layer = Layer.effect(
         if (recorded) return yield* new ImportConflictError({ sessionID })
         const settled = input.data.messages.filter(isSettled)
         const messageIDs = settled.map((message) => message.id)
-        if (new Set(messageIDs).size !== messageIDs.length)
-          return yield* new MessageConflictError({ sessionID })
+        if (new Set(messageIDs).size !== messageIDs.length) return yield* new MessageConflictError({ sessionID })
         for (const batch of batches(messageIDs)) {
           const taken = yield* db
             .select({ id: SessionMessageTable.id })
@@ -94,7 +95,10 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           if (taken) return yield* new MessageConflictError({ sessionID })
         }
-        if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
+        if (input.data.info.parentID) {
+          yield* sessions.get(input.data.info.parentID)
+          yield* requireOrdinary(db, input.data.info.parentID)
+        }
         const project = yield* projects.resolve(input.location.directory)
         yield* upsertProject(db, project).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
@@ -228,7 +232,9 @@ function isSettled(message: SessionMessage.Info) {
 }
 
 function batches<T>(items: T[]) {
-  return Array.from({ length: Math.ceil(items.length / 500) }, (_, index) => items.slice(index * 500, (index + 1) * 500))
+  return Array.from({ length: Math.ceil(items.length / 500) }, (_, index) =>
+    items.slice(index * 500, (index + 1) * 500),
+  )
 }
 
 function redact(kind: string, id: string, value: string) {

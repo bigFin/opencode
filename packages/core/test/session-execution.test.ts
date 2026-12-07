@@ -29,6 +29,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionTransfer } from "@opencode/core/session/transfer"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
@@ -80,11 +81,61 @@ const it = testEffect(
       CodeModeRepl.node,
       CodeModeSnapshotFile.node,
       Session.node,
+      SessionTransfer.node,
     ]),
   ),
 )
 
 describe("SessionExecution lifecycle", () => {
+  it.effect("never drains a persisted external wrapper and clears a stale restart claim without recording input", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bound = Session.ID.make("ses_external_restart")
+      const ordinary = Session.ID.make("ses_ordinary_restart")
+      // A replayed wrapper has a durable marker, but no local target binding.
+      yield* seedSessions(database, [bound], { external_read_only: true, time_suspended: 1, resume_attempts: 2 })
+      yield* seedSessions(database, [ordinary], { time_suspended: 1 })
+      const sessions = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      expect(yield* sessions.get(bound)).toMatchObject({ id: bound })
+      for (const refused of [
+        sessions.fork({ sessionID: bound }).pipe(Effect.flip),
+        sessions.create({ parentID: bound }).pipe(Effect.flip),
+        sessions.move({ sessionID: bound, directory: AbsolutePath.make("/unavailable") }).pipe(Effect.flip),
+        sessions.command({ sessionID: bound, command: "must-not-run", text: "" }).pipe(Effect.flip),
+        sessions.generate({ sessionID: bound, prompt: "must not generate" }).pipe(Effect.flip),
+        transfer.export({ sessionID: bound, sanitize: true }).pipe(Effect.flip),
+      ])
+        expect(yield* refused).toMatchObject({ _tag: "Session.NotFoundError" })
+      const drained: Session.ID[] = []
+      const drainedOrdinary = yield* Deferred.make<void>()
+      const context = yield* buildExecution(
+        yield* Scope.fork(yield* Effect.scope),
+        Effect.fnUntraced(function* ({ sessionID }) {
+          drained.push(sessionID)
+          if (sessionID === ordinary) yield* Deferred.succeed(drainedOrdinary, undefined)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(bound)
+      yield* execution.awaitIdle(bound)
+      expect(drained).toEqual([])
+      expect((yield* claims(database))[bound]).toBe(true)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect((yield* claims(database))[bound]).toBe(false)
+      yield* Deferred.await(drainedOrdinary)
+      yield* execution.awaitIdle(ordinary)
+      yield* execution.resume(bound)
+      expect(drained).toEqual([ordinary])
+      expect(yield* claims(database)).toEqual({ [bound]: false, [ordinary]: false })
+      expect(yield* attempts(database, bound)).toBe(0)
+      expect(yield* store.context(bound)).toEqual([])
+      expect(yield* SessionInbox.list(database.db, bound)).toEqual([])
+      expect((yield* store.context(ordinary)).some((message) => message.type === "synthetic")).toBe(true)
+    }),
+  )
+
   test("classifies success and typed failure terminals", () => {
     expect(SessionExecution.terminal(Exit.succeed(undefined))).toEqual({ type: "succeeded" })
     expect(
@@ -2619,7 +2670,7 @@ function seedSessions(
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata"
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata" | "external_read_only"
     >
   > = {},
 ) {
