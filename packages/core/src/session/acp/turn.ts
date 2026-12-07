@@ -1,6 +1,6 @@
 export * as SessionAcpTurn from "./turn.js"
 
-import type { Client } from "@agentclientprotocol/sdk"
+import type { Client, ContentBlock } from "@agentclientprotocol/sdk"
 import type { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import type { Model } from "@opencode/schema/model"
@@ -30,22 +30,34 @@ import { SessionAcpPermission } from "./permission.js"
 import { Location } from "../../location.js"
 import { LocationServiceMap } from "../../location-service-map.js"
 import { generateTitle } from "./title.js"
+import { openExistingPeer, prepareOrdinaryPeer, promptExistingOnce, SETUP_MS, type ExistingBinding } from "./peer.js"
 
 export { generateTitle } from "./title.js"
 
-type Input = {
+type BaseInput = {
   readonly backend: AcpBackend.Descriptor
   readonly cwd: string
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly modelID?: string
+  readonly unavailable?: string
+  readonly onContextLimit?: (size: number) => Effect.Effect<void>
+}
+
+type Input = BaseInput & {
+  readonly existing?: never
   readonly prior: readonly SessionMessage.Info[]
   readonly current: readonly SessionMessage.Info[]
   readonly instructions?: string
   readonly agentSystem?: string
-  readonly unavailable?: string
-  readonly onContextLimit?: (size: number) => Effect.Effect<void>
+}
+
+type BoundInput = Omit<BaseInput, "cwd"> & {
+  readonly existing: {
+    readonly binding: ExistingBinding
+    readonly prompt: ContentBlock[]
+  }
 }
 
 type CompactInput = {
@@ -58,6 +70,7 @@ type CompactInput = {
   readonly reason: "manual" | "auto"
   readonly inputID?: SessionMessage.ID
   readonly unavailable?: string
+  readonly binding?: ExistingBinding
 }
 
 type UsageSnapshot = { readonly used: number; readonly size: number }
@@ -107,10 +120,10 @@ type TitleInput = {
   readonly sessionID: SessionSchema.ID
   readonly modelID?: string
   readonly text: string
+  readonly binding?: ExistingBinding
 }
 
 const TITLE_MAX_LENGTH = 100
-const SETUP_MS = 60_000
 const IDLE_MS = 10 * 60_000
 const COMPACT_MS = 15 * 60_000
 const causeMessage = (cause: Cause.Cause<string>) =>
@@ -139,12 +152,6 @@ function cancelOnAbort(peer: Peer, signal: AbortSignal) {
 // without letting an unconstrained ID become a payload in the trace.
 const traceID = (id: string) =>
   /^(?:ses|msg)_[a-f0-9]{12}[A-Za-z0-9]{14}$/.test(id) ? id : `sha256:${createHash("sha256").update(id).digest("hex")}`
-
-const invalidSession = (error: unknown) =>
-  error instanceof Error &&
-  /session.*(?:not found|expired|invalid|unknown|closed|does not exist)|(?:unknown|invalid|no such) session|acp agent exited|connection closed/i.test(
-    error.message,
-  )
 
 class TitleChanged extends Schema.TaggedError<TitleChanged>()("SessionAcpTurn.TitleChanged", {}) {}
 
@@ -217,63 +224,8 @@ export const make = Effect.gen(function* () {
         .catch(() => {})
       return entry
     }
-    let offset = saved?.offset ?? 0
-    const restorePeer = async () => {
-      try {
-        return await open(saved?.value)
-      } catch {
-        signal.throwIfAborted()
-        // Restoration has not sent a prompt or enabled tools, so rebuilding is safe.
-        offset = 0
-        return open()
-      }
-    }
-    const selectModel = async (peer: Peer) => {
-      signal.throwIfAborted()
-      if (modelID === undefined) return
-      if (!peer.select) throw new Error("ACP agent does not provide model selection")
-      const limit = AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)])
-      let onAbort: (() => void) | undefined
-      try {
-        await Promise.race([
-          peer.select(modelID),
-          new Promise<never>((_, reject) => {
-            onAbort = () => {
-              if (signal.aborted) {
-                void peer.close().catch(() => {})
-                reject(signal.reason)
-                return
-              }
-              reject(new Error(`Timed out selecting ACP model ${modelID}`))
-            }
-            limit.addEventListener("abort", onAbort, { once: true })
-          }),
-        ])
-      } finally {
-        if (onAbort) limit.removeEventListener("abort", onAbort)
-      }
-    }
-    if (!owner) owner = saved ? await restorePeer() : await open()
-    clearTimeout(owner.idle)
-    try {
-      await selectModel(owner.peer)
-    } catch (error) {
-      if (!offset || !invalidSession(error) || signal.aborted) throw error
-      // The saved ACP session may have outlived this process. Reconnect first, and only
-      // rebuild from OpenCode history when the peer no longer knows the session.
-      await remove(sessionID, owner)
-      owner = await restorePeer()
-      try {
-        await selectModel(owner.peer)
-      } catch (again) {
-        if (!offset || !invalidSession(again) || signal.aborted) throw again
-        await remove(sessionID, owner)
-        owner = await open()
-        offset = 0
-        await selectModel(owner.peer)
-      }
-    }
-    return { owner, offset }
+    clearTimeout(owner?.idle)
+    return prepareOrdinaryPeer({ owner, saved, open, remove: (entry) => remove(sessionID, entry), modelID, signal })
   }
   yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([...sessions.keys()].map((id) => remove(id)))))
   yield* bus.subscribe([SessionEvent.Deleted, SessionEvent.Moved]).pipe(
@@ -286,7 +238,7 @@ export const make = Effect.gen(function* () {
     }),
     Effect.forkScoped({ startImmediately: true }),
   )
-  const run = Effect.fn("SessionAcpTurn.run")(function* (input: Input) {
+  const execute = Effect.fn("SessionAcpTurn.run")(function* (input: Input | (BoundInput & { cwd: string })) {
     const assistantMessageID = SessionMessage.ID.create()
     const started = yield* Clock.currentTimeMillis
     const start = yield* snapshots.capture()
@@ -300,8 +252,15 @@ export const make = Effect.gen(function* () {
       fragmentScope: yield* Effect.scope,
     })
     const key = mappingKey(input.sessionID, input.backend.id)
-    const mapping = Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))
-    const saved = checkpoint(input.prior, input.backend.id, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
+    const saved = input.existing
+      ? undefined
+      : checkpoint(
+          input.prior,
+          input.backend.id,
+          input.cwd,
+          input.sessionID,
+          Option.getOrUndefined(Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))),
+        )
     const context = yield* Effect.context<never>()
     const runEffect = Effect.runPromiseWith(context)
     const trace =
@@ -319,8 +278,8 @@ export const make = Effect.gen(function* () {
     const writes = orderedWrites()
     const enqueue = (effect: Effect.Effect<unknown>) => writes.enqueue(() => runEffect(effect))
     let task:
-      | Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }>
-      | undefined
+      Promise<{ peer: Peer; response: Awaited<ReturnType<Peer["prompt"]>>; usageUpdate?: UsageSnapshot }> | undefined
+    let boundPeer: Peer | undefined
     let produced = false
 
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -328,7 +287,7 @@ export const make = Effect.gen(function* () {
         // Write before dispatch: a crash after this point never triggers an automatic ACP prompt.
         yield* publisher.startAssistant()
         // Only retire a valid checkpoint when we are actually going to dispatch.
-        if (!input.unavailable) {
+        if (!input.existing && !input.unavailable) {
           // A crash after sending the prompt may leave the peer ahead of OpenCode. Retire the
           // previous cursor before dispatch and replace it only when this response is recorded.
           yield* kv.set(key, { sessionId: "", cursor: "" })
@@ -343,15 +302,8 @@ export const make = Effect.gen(function* () {
                 if (input.unavailable) throw new Error(input.unavailable)
                 const tools = await input.backend.loadTools()
                 signal.throwIfAborted()
-                const { owner: selectedOwner, offset } = await preparePeer({
-                  sessionID: input.sessionID,
-                  backend: input.backend,
-                  cwd: input.cwd,
-                  modelID: input.modelID,
-                  saved,
-                  signal,
-                })
-                const peer = selectedOwner.peer
+                const selected = await prepare()
+                const { client, peer, offset } = selected
                 const reported = new Set<string>()
                 let usageUpdate: UsageSnapshot | undefined
                 let dispatched = false
@@ -397,8 +349,9 @@ export const make = Effect.gen(function* () {
                       ),
                   },
                 )
-                selectedOwner.client.sessionUpdate = ({ sessionId, update }) => {
-                  if (sessionId !== peer.sessionId) return
+                client.sessionUpdate = ({ sessionId, update }) => {
+                  // Loading can replay history. Bound turns only publish updates after their prompt write.
+                  if (sessionId !== peer.sessionId || (input.existing && !dispatched)) return
                   const kind = update.sessionUpdate
                   if (kind === "usage_update") {
                     // ACP attaches no model or request to usage_update, so a setup or resume
@@ -422,8 +375,8 @@ export const make = Effect.gen(function* () {
                   }
                   turn.update(update)
                 }
-                selectedOwner.client.requestPermission = (request) => {
-                  if (request.sessionId !== peer.sessionId) return cancelled()
+                client.requestPermission = (request) => {
+                  if (request.sessionId !== peer.sessionId || (input.existing && !dispatched)) return cancelled()
                   if (dispatched) produced = true
                   if (trace && !reported.has("permission")) {
                     reported.add("permission")
@@ -436,24 +389,29 @@ export const make = Effect.gen(function* () {
                 const stopListening = cancelOnAbort(peer, signal)
                 try {
                   signal.throwIfAborted()
-                  const prompt = content(input.prior.slice(offset), input.current, input.model, peer.image, {
-                    backendID: input.backend.id,
-                    instructions: offset === 0 ? input.instructions : undefined,
-                    agentSystem: input.agentSystem,
-                  })
+                  const prompt = input.existing
+                    ? { blocks: input.existing.prompt, currentOffset: 0, userMessageIDs: [] }
+                    : content(input.prior.slice(offset), input.current, input.model, peer.image, {
+                        backendID: input.backend.id,
+                        instructions: offset === 0 ? input.instructions : undefined,
+                        agentSystem: input.agentSystem,
+                      })
                   if (trace) {
                     const current = prompt.blocks.slice(prompt.currentOffset)
                     trace("prompt.assembled", {
                       messageIDs: prompt.userMessageIDs.map(traceID),
-                      historyMessages: input.prior.length - offset,
+                      historyMessages: input.existing ? 0 : input.prior.length - offset,
                       currentTextBlocks: current.filter((part) => part.type === "text").length,
                       imageBlocks: current.filter((part) => part.type === "image").length,
                     })
                   }
-                  const response = await peer.prompt(prompt.blocks, () => {
+                  const written = () => {
                     dispatched = true
                     trace?.("prompt.written")
-                  })
+                  }
+                  const response = input.existing
+                    ? await promptExistingOnce(peer, prompt.blocks, written)
+                    : await peer.prompt(prompt.blocks, written)
                   trace?.("peer.response", {
                     stopReason: stopReasons.has(response.stopReason) ? response.stopReason : "unknown",
                     usageReported: response.usage != null,
@@ -465,14 +423,30 @@ export const make = Effect.gen(function* () {
                   return { peer, response, usageUpdate }
                 } finally {
                   stopListening()
-                  selectedOwner.client.requestPermission = cancelled
-                  selectedOwner.client.sessionUpdate = () => {}
+                  client.requestPermission = cancelled
+                  client.sessionUpdate = () => {}
                   permissionLifetime.abort()
                   await Promise.allSettled(pendingPermissions)
-                  selectedOwner.idle = setTimeout(
-                    () => void remove(input.sessionID, selectedOwner).catch(() => {}),
-                    IDLE_MS,
-                  ).unref()
+                  if (selected.owner) {
+                    const owner = selected.owner
+                    owner.idle = setTimeout(() => void remove(input.sessionID, owner).catch(() => {}), IDLE_MS).unref()
+                  }
+                }
+
+                async function prepare() {
+                  if (!input.existing) {
+                    const { owner, offset } = await preparePeer({ ...input, saved, signal })
+                    return { owner, client: owner.client, peer: owner.peer, offset }
+                  }
+                  const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
+                  boundPeer = await openExistingPeer(
+                    input.backend,
+                    input.existing.binding,
+                    client,
+                    input.modelID,
+                    signal,
+                  )
+                  return { client, peer: boundPeer, offset: 0 }
                 }
               })()
               return task.catch((cause) => {
@@ -483,11 +457,17 @@ export const make = Effect.gen(function* () {
             catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
           }),
         ).pipe(Effect.exit)
+        if (input.existing) {
+          yield* Effect.promise(async () => {
+            await task?.catch(() => {})
+            await boundPeer?.close().catch(() => {})
+          })
+        }
         if (Exit.isFailure(result)) {
           trace?.(Exit.hasInterrupts(result) ? "interrupted" : "failed")
           yield* Effect.promise(async () => {
             await task?.catch(() => {})
-            if (!input.unavailable) await remove(input.sessionID)
+            if (!input.existing && !input.unavailable) await remove(input.sessionID)
             await writes.drain().catch(() => {})
           })
         }
@@ -520,7 +500,7 @@ export const make = Effect.gen(function* () {
         const usage = response.usage
         const tokens = contextTokens(usage, usageUpdate)
         if (response.stopReason === "refusal") {
-          yield* Effect.promise(() => remove(input.sessionID))
+          if (!input.existing) yield* Effect.promise(() => remove(input.sessionID))
           const error = contentFilterError(`${input.backend.name} refused the response`, undefined)
           yield* publisher.failAssistant(error)
           yield* bus.publish(SessionEvent.Step.Failed, {
@@ -540,8 +520,8 @@ export const make = Effect.gen(function* () {
           })
           return yield* new StepFailedError({ error })
         }
-        yield* kv.set(key, { sessionId: peer.sessionId, cursor: assistantMessageID })
-        const recorded = (yield* store.message(assistantMessageID))?.message
+        if (!input.existing) yield* kv.set(key, { sessionId: peer.sessionId, cursor: assistantMessageID })
+        const recorded = input.existing ? undefined : (yield* store.message(assistantMessageID))?.message
         yield* bus.publish(SessionEvent.Step.Ended, {
           sessionID: input.sessionID,
           assistantMessageID,
@@ -550,7 +530,7 @@ export const make = Effect.gen(function* () {
           native: {
             acpBackend: input.backend.id,
             acp:
-              recorded?.type === "assistant"
+              !input.existing && recorded?.type === "assistant"
                 ? {
                     sessionId: peer.sessionId,
                     openCodeSessionID: input.sessionID,
@@ -580,12 +560,15 @@ export const make = Effect.gen(function* () {
     const hasHistory = input.history.some(
       (message) => message.type === "user" || message.type === "assistant" || message.type === "compaction",
     )
-    if (!hasHistory) {
-      const error = { type: "compaction.unavailable" as const, message: "Nothing to compact yet" }
-      if (input.reason === "manual") {
+    if (input.binding || !hasHistory) {
+      const error = {
+        type: "compaction.unavailable" as const,
+        message: input.binding ? "Compaction is unavailable for external sessions" : "Nothing to compact yet",
+      }
+      if (input.reason === "manual" || input.binding) {
         yield* bus.publish(SessionEvent.Compaction.Failed, {
           sessionID: input.sessionID,
-          reason: "manual",
+          reason: input.reason,
           inputID: input.inputID,
           error,
         })
@@ -759,5 +742,24 @@ export const make = Effect.gen(function* () {
       )
   })
 
-  return { run, compact, title }
+  return {
+    run: (input: Input) => execute(input),
+    // Admission does not hold a writer lease. A later confirmed send reopens and rechecks the exact ID.
+    admitExisting: (backend: AcpBackend.Descriptor, binding: ExistingBinding, modelID?: string) =>
+      Effect.tryPromise(async (signal) => {
+        const peer = await openExistingPeer(
+          backend,
+          binding,
+          { requestPermission: cancelled, sessionUpdate: () => {} },
+          modelID,
+          signal,
+        )
+        await peer.close()
+        return binding
+      }),
+    // Only call after explicit confirmation and under the future binding operation's session ownership.
+    runBound: (input: BoundInput) => execute({ ...input, cwd: input.existing.binding.cwd }),
+    compact,
+    title,
+  }
 })

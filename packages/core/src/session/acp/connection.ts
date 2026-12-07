@@ -11,7 +11,7 @@ export async function connect(
   cwd: string,
   client: Client,
   signal: AbortSignal,
-  resume?: { sessionId: string; legacy?: boolean },
+  resume?: { sessionId: string; legacy?: boolean; exact?: true },
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   signal.throwIfAborted()
@@ -108,18 +108,21 @@ export async function connect(
   try {
     const initialized = await rpc(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
     if (initialized.protocolVersion !== 1) throw new Error("ACP agent does not support ACP protocol version 1")
-    const session = resume
-      ? {
-          ...(await rpc(
-            initialized.agentCapabilities?.sessionCapabilities?.resume
-              ? connection.resumeSession({ cwd, sessionId: resume.sessionId, mcpServers: [] })
-              : initialized.agentCapabilities?.loadSession
-                ? connection.loadSession({ cwd, sessionId: resume.sessionId, mcpServers: [] })
-                : Promise.reject(new Error("ACP session cannot be restored: agent does not support resume or load")),
-          )),
-          sessionId: resume.sessionId,
-        }
-      : await rpc(connection.newSession({ cwd, mcpServers: [] }))
+    const restoreSession = async (target: NonNullable<typeof resume>) => {
+      const params = { cwd, sessionId: target.sessionId, mcpServers: [] }
+      const restored = await rpc(
+        initialized.agentCapabilities?.sessionCapabilities?.resume
+          ? connection.resumeSession(params)
+          : initialized.agentCapabilities?.loadSession
+            ? connection.loadSession(params)
+            : Promise.reject(new Error("ACP session cannot be restored: agent does not support resume or load")),
+      )
+      // ACP resume/load normally omits the ID. If an extension echoes one, never mask a mismatch.
+      if (target.exact && restored && "sessionId" in restored && restored.sessionId !== target.sessionId)
+        throw new Error("ACP agent returned a different session ID")
+      return { ...restored, sessionId: target.sessionId }
+    }
+    const session = resume ? await restoreSession(resume) : await rpc(connection.newSession({ cwd, mcpServers: [] }))
     signal.throwIfAborted()
     const sessionId = session.sessionId
     return {

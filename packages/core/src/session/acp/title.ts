@@ -3,13 +3,17 @@ import { Effect, Option } from "effect"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import type { AcpBackend } from "./backend.js"
 import { cancelled } from "./output.js"
+import type { ExistingBinding } from "./peer.js"
 
 const TITLE_MS = 30_000
 const TITLE_MAX_INPUT = 2_000
 
 export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function* (
-  input: { backend: AcpBackend.Descriptor; cwd: string; modelID?: string } & ({ text: string } | { prompt: string }),
+  input: { backend: AcpBackend.Descriptor; cwd: string; modelID?: string; binding?: ExistingBinding } & (
+    { text: string } | { prompt: string }
+  ),
 ) {
+  if (input.binding) return
   const prompt =
     "prompt" in input
       ? input.prompt

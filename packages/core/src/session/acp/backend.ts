@@ -1,6 +1,7 @@
 export * as AcpBackend from "./backend.js"
 
 import type { Model } from "@opencode/schema/model"
+import type { Client } from "@agentclientprotocol/sdk"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option } from "effect"
 import type { connect } from "#acp-connection"
@@ -26,6 +27,8 @@ export interface Descriptor {
   readonly command: readonly [string, ...string[]]
   readonly flag?: Flag.Key
   readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
+  // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
+  readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
   readonly loadTools: () => Promise<ToolAdapter>
   readonly resolve: (available: readonly Model.Info[], model: Model.Ref, directory: string) => Target | undefined
   readonly unavailable?: (model: Model.Ref) => string
