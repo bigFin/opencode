@@ -2,6 +2,12 @@
 
 Status: **Current semantic overview.** Protocol owns public operations, Schema owns public shapes and durable events, and Core owns execution and persistence behavior.
 
+## Read-Only External Wrappers
+
+`session.get` and each item in `session.list` expose `experimental.readOnly: true` for a read-only external wrapper. Ordinary sessions omit `experimental`. The restriction is independent of whether external restore is currently enabled or the local binding still exists; replay preserves the read-only state. These reads never include an external ID or binding.
+
+Clients opening a tab, restoring one after restart, or following a direct URL should hold back the composer until they have a successful `session.get` from the selected server. A pending or failed read is not evidence that the session is writable. The marker is informational; Core still enforces write restrictions.
+
 ## Prompt Admission Precedes Execution
 
 `Session.prompt(...)` publishes one durable `session.inbox.enqueued` fact whose projection inserts one `session_inbox` row before advisory execution begins. An inbox item remains outside model-visible Session History until delivery. The `session.inbox.delivered` projection consumes the row and inserts a visible user or synthetic message atomically; compaction and move control items are consumed without becoming transcript messages.

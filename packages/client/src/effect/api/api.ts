@@ -144,7 +144,7 @@ export type SessionListInput = {
   readonly cursor?: Session.ListCursor | undefined
 }
 export type SessionListOutput = {
-  readonly data: ReadonlyArray<Session.Info>
+  readonly data: ReadonlyArray<Session.ReadInfo>
   readonly cursor: {
     readonly previous?: Session.ListCursor | undefined
     readonly next?: Session.ListCursor | undefined
@@ -169,7 +169,7 @@ export type SessionActiveOutput = { readonly [x: Session.ID]: { readonly type: "
 export type SessionActiveOperation<E = never> = () => Effect.Effect<SessionActiveOutput, E>
 
 export type SessionGetInput = { readonly sessionID: Session.ID }
-export type SessionGetOutput = Session.Info
+export type SessionGetOutput = Session.ReadInfo
 export type SessionGetOperation<E = never> = (input: SessionGetInput) => Effect.Effect<SessionGetOutput, E>
 
 export type SessionRemoveInput = { readonly sessionID: Session.ID }

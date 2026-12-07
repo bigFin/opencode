@@ -1531,7 +1531,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Session.Info"
+                      "$ref": "#/components/schemas/Session.ReadInfo"
                     }
                   },
                   "required": ["data"],
@@ -28954,6 +28954,107 @@
       "Session.Metadata": {
         "type": "object"
       },
+      "Session.ReadInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "parentID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "fork": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "boundary": {
+                "$ref": "#/components/schemas/Session.ForkBoundary"
+              }
+            },
+            "required": ["sessionID", "boundary"],
+            "additionalProperties": false
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["succeeded", "failed", "interrupted"]
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "updated": {
+                "type": "number"
+              },
+              "busy": {
+                "type": "number"
+              },
+              "idle": {
+                "type": "number"
+              },
+              "viewed": {
+                "type": "number"
+              },
+              "archived": {
+                "type": "number"
+              }
+            },
+            "required": ["created", "updated"],
+            "additionalProperties": false
+          },
+          "title": {
+            "type": "string"
+          },
+          "subpath": {
+            "$ref": "#/components/schemas/RelativePath"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Session.Metadata"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permission.Ruleset"
+          },
+          "revert": {
+            "$ref": "#/components/schemas/Session.Revert"
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.PublicRef"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "readOnly": {
+                "type": "boolean",
+                "enum": [true],
+                "description": "This session is a read-only wrapper. Do not offer a composer. This restriction remains after replay, even without a local binding."
+              }
+            },
+            "required": ["readOnly"],
+            "additionalProperties": false,
+            "description": "Experimental: may change without compatibility guarantees."
+          }
+        },
+        "required": ["id", "projectID", "cost", "tokens", "time", "location"],
+        "additionalProperties": false
+      },
       "Session.Revert": {
         "type": "object",
         "properties": {
@@ -29510,7 +29611,7 @@
           "data": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Session.Info"
+              "$ref": "#/components/schemas/Session.ReadInfo"
             }
           },
           "cursor": {

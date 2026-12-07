@@ -56,8 +56,8 @@ export type MessagesInput = {
 }
 
 export interface Interface {
-  readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
-  readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
+  readonly get: (sessionID: Session.ID) => Effect.Effect<Session.ReadInfo | undefined>
+  readonly list: (input?: ListInput) => Effect.Effect<Session.ReadInfo[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (
     sessionID: Session.ID,

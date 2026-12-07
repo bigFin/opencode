@@ -7,11 +7,12 @@ import { SessionSchema } from "./schema.js"
 import type { SessionTable } from "./sql.js"
 import { PersistedRevert } from "@opencode/schema/session-revert"
 import { Money } from "@opencode/schema/money"
+import { hasRestriction } from "./acp/read-only.js"
 
 const decodeRevert = Schema.decodeUnknownSync(PersistedRevert)
 
-export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.Info {
-  return SessionSchema.Info.make({
+export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.ReadInfo {
+  return SessionSchema.ReadInfo.make({
     id: row.id,
     projectID: row.project_id,
     title: row.title ?? undefined,
@@ -50,6 +51,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
     permissions: row.permission ?? undefined,
     revert: row.revert ? decodeRevert(row.revert) : undefined,
     outcome: row.idle_outcome ?? undefined,
+    ...(hasRestriction(row.external_read_only, row.external_target) ? { experimental: { readOnly: true } } : {}),
     time: {
       created: DateTime.makeUnsafe(row.time_created),
       updated: DateTime.makeUnsafe(row.time_updated),

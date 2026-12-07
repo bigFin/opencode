@@ -2,13 +2,17 @@ import { expect } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { OpenCode } from "@opencode/client"
+import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { EventTable } from "@opencode/core/event/sql"
 import { Provider } from "@opencode/core/provider"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
 import { connect } from "@opencode/core/session/acp/connection"
+import { creationMarker } from "@opencode/core/session/acp/read-only"
 import { RestoreRejection } from "@opencode/core/session/acp/restore-rejection"
 import { unmappedTools } from "@opencode/core/session/acp/tool"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { Session } from "@opencode/schema/session"
 import { Context, Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -254,5 +258,160 @@ it.live("serves only scoped opt-in restore, preserves typed failures, and create
       expect.objectContaining({ method: "initialize" }),
       expect.objectContaining({ method: "session/resume", params: { cwd: one, sessionId: "busy", mcpServers: [] } }),
     ])
+  }),
+)
+
+it.live("projects only the read-only marker through session get and list on restart and event replay", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const directory = tmp.path
+    const original = path.join(directory, "original.sqlite")
+    const replayed = path.join(directory, "replayed.sqlite")
+    const configure = (enabled: boolean) =>
+      Effect.promise(() =>
+        Bun.write(
+          path.join(directory, "opencode.json"),
+          JSON.stringify({
+            experimental: { external_session_restore: enabled },
+            providers: { [fixture.providerID]: { package: "", models: { fixed: {} } } },
+          }),
+        ),
+      )
+    const serve = (dbPath: string, registerFixture = false) =>
+      Effect.gen(function* () {
+        const server = yield* serveRoutes(
+          {
+            password: "fixture-restore-password",
+            app: { channel: "local" },
+            database: { path: dbPath },
+            events: { persist: true },
+            config: { directory, claude: false },
+            models: { fetch: false },
+            fs: { filewatcher: false },
+          },
+          registerFixture ? [AcpBackend.node.replace(AcpBackend.layer([...AcpBackend.builtins, fixture]))] : [],
+        )
+        const baseUrl = "http://opencode.local"
+        const headers = { authorization: auth }
+        const fetch: typeof globalThis.fetch = Object.assign(
+          (url: URL | RequestInfo, init?: RequestInit) => server.fetch(String(url), init),
+          { preconnect: () => {} },
+        )
+        return {
+          client: OpenCode.make({ baseUrl, fetch, headers }),
+          get: (id: string) => Effect.promise(() => server.fetch(`${baseUrl}/api/session/${id}`, { headers })),
+          db: Context.get(server.context, Database.Service).db,
+          bus: Context.get(server.context, Bus.Service),
+          load: server.pluginsLoaded(directory),
+        }
+      })
+    const projected = (
+      server: Effect.Success<ReturnType<typeof serve>>,
+      wrapper: Session.ID,
+      ordinary: string,
+      privateTarget: string,
+    ) =>
+      Effect.gen(function* () {
+        // Direct URL is the first read, without a catalog, binding, or list response.
+        const response = yield* server.get(wrapper)
+        expect(response.status).toBe(200)
+        const body = yield* Effect.promise(() => response.text())
+        const direct = JSON.parse(body).data
+        expect(direct).toMatchObject({ id: wrapper, location: { directory }, experimental: { readOnly: true } })
+        expect(direct.experimental).toEqual({ readOnly: true })
+        expect(yield* Effect.promise(() => server.client.session.get({ sessionID: wrapper }))).toEqual(direct)
+        const list = yield* Effect.promise(() => server.client.session.list({ directory }))
+        const control = yield* Effect.promise(() => server.client.session.get({ sessionID: ordinary }))
+        expect(control).not.toHaveProperty("experimental")
+        expect(list.data).toHaveLength(2)
+        expect(list.data.find((item) => item.id === wrapper)).toEqual(direct)
+        expect(list.data.find((item) => item.id === ordinary)).toEqual(control)
+        expect(Object.keys(direct).sort()).toEqual([...Object.keys(control), "experimental"].sort())
+        for (const text of [body, JSON.stringify(list)]) {
+          for (const secret of [
+            exact,
+            privateTarget,
+            fixture.id,
+            creationMarker,
+            "external_target",
+            "externalTarget",
+            "external_read_only",
+            "externalSessionID",
+            "adapterID",
+          ])
+            expect(text).not.toContain(secret)
+        }
+        return control
+      })
+
+    yield* configure(true)
+    const saved = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* serve(original, true)
+        yield* server.load
+        const ordinary = yield* Effect.promise(() =>
+          server.client.session.create({ title: "Ordinary", location: { directory } }),
+        )
+        const opened = yield* Effect.promise(() =>
+          server.client.experimental.externalSession.open({
+            directory,
+            adapterID: fixture.id,
+            externalSessionID: exact,
+          }),
+        )
+        const wrapper = Session.ID.make(opened.data.sessionID)
+        const target = (yield* server.db.select().from(SessionTable).all()).find((row) => row.id === wrapper)
+        const events = yield* server.db.select().from(EventTable).all()
+        const wrapperEvent = events.find((event) => event.aggregate_id === wrapper)
+        const ordinaryEvent = events.find((event) => event.aggregate_id === ordinary.id)
+        if (!target?.external_target || !wrapperEvent || !ordinaryEvent)
+          throw new Error("Missing fixture binding or creation event")
+        expect(yield* projected(server, wrapper, ordinary.id, target.external_target)).toEqual(ordinary)
+        return { wrapper, ordinary, privateTarget: target.external_target, wrapperEvent, ordinaryEvent }
+      }),
+    )
+    yield* configure(false)
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* serve(original)
+        const row = (yield* server.db.select().from(SessionTable).all()).find((row) => row.id === saved.wrapper)
+        expect(row?.external_target).toBe(saved.privateTarget)
+        expect(row?.external_read_only).toBe(true)
+        expect(yield* projected(server, saved.wrapper, saved.ordinary.id, saved.privateTarget)).toEqual(saved.ordinary)
+        expect(
+          yield* Effect.promise(() => server.client.experimental.externalSession.catalog({ directory })),
+        ).toMatchObject({ data: { adapters: [] } })
+        // Clear the marker in this two-row fixture (the ordinary row is already false).
+        // An inconsistent wrapper still fails closed with only the private binding present.
+        yield* server.db.update(SessionTable).set({ external_read_only: false }).run()
+        yield* projected(server, saved.wrapper, saved.ordinary.id, saved.privateTarget)
+      }),
+    )
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* serve(replayed)
+        yield* server.load
+        expect(yield* server.db.select().from(SessionTable).all()).toEqual([])
+        for (const event of [saved.ordinaryEvent, saved.wrapperEvent])
+          yield* server.bus.replay({ ...event, aggregateID: event.aggregate_id })
+        const row = (yield* server.db.select().from(SessionTable).all()).find((row) => row.id === saved.wrapper)
+        expect(row?.external_target).toBeNull()
+        expect(row?.external_read_only).toBe(true)
+        expect(yield* projected(server, saved.wrapper, saved.ordinary.id, saved.privateTarget)).toEqual(saved.ordinary)
+        yield* Effect.promise(() =>
+          server.client.session.update({ sessionID: saved.ordinary.id, title: "Renamed ordinary" }),
+        )
+        expect(yield* Effect.promise(() => server.client.session.get({ sessionID: saved.ordinary.id }))).toMatchObject({
+          title: "Renamed ordinary",
+        })
+      }),
+    )
+    const wire = yield* Effect.promise(() => Bun.file(path.join(directory, "restore-wire.ndjson")).text())
+    expect(
+      wire
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line).method),
+    ).toEqual(["initialize", "session/resume"])
   }),
 )

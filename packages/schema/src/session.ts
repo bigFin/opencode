@@ -62,6 +62,19 @@ export const Info = Schema.Struct({
   revert: Revert.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 
+export interface ReadInfo extends Schema.Schema.Type<typeof ReadInfo> {}
+export const ReadInfo = Info.mapFields((fields) => ({
+  ...fields,
+  experimental: Schema.optionalKey(
+    Schema.Struct({
+      readOnly: Schema.Literal(true).annotate({
+        description:
+          "This session is a read-only wrapper. Do not offer a composer. This restriction remains after replay, even without a local binding.",
+      }),
+    }).annotate({ description: "Experimental: may change without compatibility guarantees." }),
+  ),
+})).annotate({ identifier: "Session.ReadInfo" })
+
 export const ListAnchor = Schema.Struct({
   id: ID,
   time: Schema.Finite,

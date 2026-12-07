@@ -137,7 +137,7 @@ export interface Interface {
   /** A cursor carries the filters of the request that produced it, so filters passed with a cursor are ignored. */
   readonly list: (input?: ListFilter & { readonly limit?: number; readonly cursor?: ListCursor }) => Effect.Effect<
     {
-      readonly data: SessionSchema.Info[]
+      readonly data: SessionSchema.ReadInfo[]
       readonly cursor: { readonly previous?: ListCursor; readonly next?: ListCursor }
     },
     InvalidListCursorError
@@ -146,7 +146,7 @@ export interface Interface {
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
-  readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.ReadInfo, NotFoundError>
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables

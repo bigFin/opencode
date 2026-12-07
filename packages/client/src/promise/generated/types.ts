@@ -2651,6 +2651,26 @@ export type ModelInfo = {
   limit: { context: number; input?: number; output: number }
 }
 
+export type SessionReadInfo = {
+  id: SessionID
+  parentID?: SessionID
+  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
+  projectID: ProjectID
+  agent?: AgentID
+  model?: ModelRef
+  cost: MoneyUSD
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
+  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
+  title?: string
+  subpath?: RelativePath
+  metadata?: SessionMetadata
+  permissions?: PermissionRuleset
+  revert?: SessionRevert
+  location: LocationPublicRef
+  experimental?: { readOnly: true }
+}
+
 export type SessionInfo = {
   id: SessionID
   parentID?: SessionID
@@ -3051,7 +3071,7 @@ export type AgentInfo = {
 }
 
 export type SessionsResponse = {
-  data: Array<SessionInfo>
+  data: Array<SessionReadInfo>
   cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
 }
 
@@ -3807,7 +3827,7 @@ export type SessionActiveOutput = { data: { [x: SessionID]: SessionActive } }["d
 
 export type SessionGetInput = { readonly sessionID: string }
 
-export type SessionGetOutput = { data: SessionInfo }["data"]
+export type SessionGetOutput = { data: SessionReadInfo }["data"]
 
 export type SessionRemoveInput = { readonly sessionID: string }
 

@@ -11,6 +11,8 @@ export const creationMarker = "core/acp-external-read-only"
 
 type DB = Database.Interface["db"]
 
+export const hasRestriction = (marker: boolean, binding: string | null) => marker || binding !== null
+
 export const isReadOnly = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
   const row = yield* db
     .select({ marker: SessionTable.external_read_only, binding: SessionTable.external_target })
@@ -18,7 +20,7 @@ export const isReadOnly = Effect.fnUntraced(function* (db: DB, sessionID: Sessio
     .where(eq(SessionTable.id, sessionID))
     .get()
     .pipe(Effect.orDie)
-  return row !== undefined && (row.marker || row.binding !== null)
+  return row !== undefined && hasRestriction(row.marker, row.binding)
 })
 
 export const requireWritable = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {

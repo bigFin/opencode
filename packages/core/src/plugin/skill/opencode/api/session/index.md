@@ -37,7 +37,7 @@ Returns: `{ data: Session.Info }`
 
 Retrieve a session by ID.
 
-Returns: `{ data: Session.Info }`
+Returns: `{ data: Session.ReadInfo }`
 
 ## PATCH /api/session/{sessionID}
 
@@ -58,4 +58,5 @@ Returns: nothing
 - `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
 - `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
-- `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`
+- `Session.ReadInfo`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location, experimental }`
+- `SessionsResponse`: `{ data: Session.ReadInfo[]; cursor: { previous, next } }`

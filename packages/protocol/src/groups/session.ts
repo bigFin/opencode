@@ -50,6 +50,11 @@ const PublicSessionInfo = Schema.Struct({
   location: Location.PublicRef,
 }).annotate({ identifier: "Session.Info" })
 
+const PublicSessionReadInfo = Schema.Struct({
+  ...PublicSessionInfo.fields,
+  experimental: Session.ReadInfo.fields.experimental,
+}).annotate({ identifier: "Session.ReadInfo" })
+
 const PublicSessionTransfer = Schema.Struct({
   info: PublicSessionInfo,
   messages: Schema.Array(PublicSessionMessage),
@@ -145,7 +150,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       HttpApiEndpoint.get("session.list", "/api/session", {
         query: SessionsQuery,
         success: Schema.Struct({
-          data: Schema.Array(PublicSessionInfo),
+          data: Schema.Array(PublicSessionReadInfo),
           cursor: Schema.Struct({
             previous: Session.ListCursor.pipe(Schema.optional),
             next: Session.ListCursor.pipe(Schema.optional),
@@ -276,7 +281,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.get("session.get", "/api/session/:sessionID", {
         params: { sessionID: Session.ID },
-        success: Schema.Struct({ data: PublicSessionInfo }),
+        success: Schema.Struct({ data: PublicSessionReadInfo }),
         error: SessionNotFoundError,
       }).annotateMerge(
         OpenApi.annotations({
