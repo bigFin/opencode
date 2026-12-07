@@ -24,8 +24,66 @@ import { parseSessionID } from "@opencode/util/session-mention"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { projectName } from "../util/project"
 import { useLocation } from "../context/location"
+import { DialogExternalSessionList, type ExternalSessionSource } from "./dialog-external-session-list"
 
-export function DialogSessionList() {
+export function DialogSessionList(props: { external?: () => ExternalSessionSource | undefined }) {
+  const dialog = useDialog()
+  const source = createMemo(() => {
+    // The caller must supply a capability for the currently selected server and project.
+    const source = props.external?.()
+    if (source?.scope.server.trim() && source.scope.project.trim()) return source
+  })
+  onMount(() => dialog.setSize("large"))
+
+  return (
+    <Show when={source()} keyed fallback={<DialogOpenCodeSessionList />}>
+      {(source) => <DialogSessionSources source={source} />}
+    </Show>
+  )
+}
+
+function DialogSessionSources(props: { source: ExternalSessionSource }) {
+  const theme = useTheme().surface("dialog")
+  const [external, setExternal] = createSignal(false)
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      {
+        bind: "ctrl+t",
+        title: "Switch session source",
+        group: "Dialog",
+        run: () => void setExternal((current) => !current),
+      },
+    ],
+  }))
+
+  return (
+    <>
+      <box flexDirection="row" gap={1} paddingLeft={DIALOG_LIST_INSET} alignItems="center">
+        <text
+          fg={external() ? theme.text.muted : theme.text.action.primary.focused}
+          bg={external() ? undefined : theme.background.action.primary.focused}
+          onMouseUp={() => setExternal(false)}
+        >
+          OpenCode
+        </text>
+        <text
+          fg={external() ? theme.text.action.primary.focused : theme.text.muted}
+          bg={external() ? theme.background.action.primary.focused : undefined}
+          onMouseUp={() => setExternal(true)}
+        >
+          External harnesses
+        </text>
+        <text fg={theme.text.muted}>ctrl+t</text>
+      </box>
+      <Show when={external()} fallback={<DialogOpenCodeSessionList />}>
+        <DialogExternalSessionList source={props.source} />
+      </Show>
+    </>
+  )
+}
+
+function DialogOpenCodeSessionList() {
   const dialog = useDialog()
   const route = useRoute()
   const data = useData()
@@ -214,8 +272,6 @@ export function DialogSessionList() {
 
     return [...pinned.map((sessionID) => option(sessionMap.get(sessionID)!, "Pinned")), ...remaining]
   })
-
-  onMount(() => dialog.setSize("large"))
 
   return (
     <DialogSelect

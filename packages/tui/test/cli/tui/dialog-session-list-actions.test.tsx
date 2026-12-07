@@ -1,9 +1,10 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { TextareaRenderable } from "@opentui/core"
+import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
-import { onMount } from "solid-js"
+import { createSignal, onMount } from "solid-js"
 import { DialogSessionList } from "../../../src/component/dialog-session-list"
+import type { ExternalSessionSource } from "../../../src/component/dialog-external-session-list"
 import { ConfigProvider } from "../../../src/config"
 import { ArgsProvider } from "../../../src/context/args"
 import { ClientProvider } from "../../../src/context/client"
@@ -12,7 +13,7 @@ import { Keymap } from "../../../src/context/keymap"
 import { LocalProvider, useLocal } from "../../../src/context/local"
 import { LocationProvider } from "../../../src/context/location"
 import { PermissionProvider } from "../../../src/context/permission"
-import { RouteProvider } from "../../../src/context/route"
+import { RouteProvider, useRoute } from "../../../src/context/route"
 import { TuiAppProvider } from "../../../src/context/runtime"
 import { SessionTabsProvider } from "../../../src/context/session-tabs"
 import { StorageProvider, useStorage } from "../../../src/context/storage"
@@ -39,7 +40,13 @@ function session(id: string, title: string, updated: number) {
 async function renderSessionList(
   sessions: ReturnType<typeof session>[],
   handler?: FetchHandler,
-  options: { current?: string; running?: string[]; newDesigns?: boolean } = {},
+  options: {
+    current?: string
+    running?: string[]
+    newDesigns?: boolean
+    width?: number
+    external?: () => ExternalSessionSource | undefined
+  } = {},
 ) {
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
@@ -58,14 +65,20 @@ async function renderSessionList(
   let storage!: ReturnType<typeof useStorage>
   let local!: ReturnType<typeof useLocal>
   let theme!: ReturnType<typeof useTheme>
+  let route!: ReturnType<typeof useRoute>
 
   function Probe() {
     const dialog = useDialog()
+    route = useRoute()
     storage = useStorage()
     local = useLocal()
     theme = useTheme()
-    onMount(() => dialog.replace(() => <DialogSessionList />))
-    return null
+    let before: InputRenderable | undefined
+    onMount(() => {
+      before?.focus()
+      dialog.replace(() => <DialogSessionList external={options.external} />)
+    })
+    return <input ref={(input) => (before = input)} id="before-picker" />
   }
 
   const app = await testRender(
@@ -114,7 +127,7 @@ async function renderSessionList(
         </TuiAppProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: options.width ?? 100, height: options.external ? 36 : 30, kittyKeyboard: true },
   )
   app.renderer.start()
 
@@ -125,6 +138,9 @@ async function renderSessionList(
     },
     get theme() {
       return theme
+    },
+    get route() {
+      return route
     },
     async [Symbol.asyncDispose]() {
       app.renderer.destroy()
@@ -199,4 +215,262 @@ test("a running current session keeps the current marker color on its spinner", 
   const selected = setup.theme.surface("dialog").text.formfield.selected.toInts()
   expect(spinner("session-B")).toEqual(selected)
   expect(spinner("session-A")).not.toEqual(selected)
+})
+
+const scope = { server: "Fixture server", project: "/fixture/project" }
+const longID = "provider-original-session-B"
+const otherID = "provider-original-session-A"
+
+function externalSource(overrides: Partial<ExternalSessionSource> = {}): ExternalSessionSource {
+  return {
+    scope,
+    harnesses: [{ id: "fixture", label: "Fixture CLI", canList: true }],
+    list: async () => ({ sessions: [] }),
+    open: async (target) => ({
+      type: "opened",
+      binding: { ...target, sessionID: "ses_returned_binding", history: "unavailable" },
+    }),
+    ...overrides,
+  }
+}
+
+test("missing capability leaves the OpenCode picker and its scope shortcut unchanged", async () => {
+  const searches: URL[] = []
+  await using setup = await renderSessionList([session("ses_native", "Native session", 1)], (url) => {
+    if (url.pathname === "/api/session" && url.searchParams.get("parentID") === "null") searches.push(url)
+    return undefined
+  })
+  const app = setup.app
+  const frame = await app.waitForFrame((frame) => frame.includes("Native session"))
+  expect(frame).not.toContain("External harnesses")
+  const initial = searches.at(-1)?.searchParams.get("project")
+  app.mockInput.pressKey("a", { ctrl: true })
+  await app.waitFor(() => searches.at(-1)?.searchParams.get("project") !== initial)
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.renderOnce()
+  expect(app.captureCharFrame()).toContain("Native session")
+  expect(app.captureCharFrame()).not.toContain("External harnesses")
+})
+
+test("tabs are keyboard-accessible, lazy and separate native scope and actions from external rows", async () => {
+  const listed: Parameters<ExternalSessionSource["list"]>[0][] = []
+  const opened: Parameters<ExternalSessionSource["open"]>[0][] = []
+  const nativeWrites: string[] = []
+  const nativeLists: URL[] = []
+  const pending = Promise.withResolvers<Awaited<ReturnType<ExternalSessionSource["open"]>>>()
+  const source = externalSource({
+    list: async (request) => {
+      listed.push(request)
+      return {
+        sessions: [
+          { id: otherID, title: "Same title" },
+          { id: longID, title: "Same title", updated: "2026-12-07" },
+        ],
+      }
+    },
+    open: async (request) => {
+      opened.push(request)
+      return pending.promise
+    },
+  })
+  await using setup = await renderSessionList(
+    [session("ses_native", "Native session", 1)],
+    (url, request) => {
+      if (url.pathname === "/api/session" && url.searchParams.get("parentID") === "null") nativeLists.push(url)
+      if (request.method !== "GET") nativeWrites.push(`${request.method} ${url.pathname}`)
+      return undefined
+    },
+    { external: () => source },
+  )
+  const app = setup.app
+  const native = await app.waitForFrame((frame) => frame.includes("Native session"))
+  expect(native).toContain("External harnesses")
+  expect(listed).toEqual([])
+  const initial = nativeLists.at(-1)?.searchParams.get("project")
+  app.mockInput.pressKey("a", { ctrl: true })
+  await app.waitFor(() => nativeLists.at(-1)?.searchParams.get("project") !== initial)
+  const scopeAfterToggle = nativeLists.at(-1)?.searchParams.get("project")
+  const nativeCount = nativeLists.length
+  app.mockInput.pressKey("t", { ctrl: true })
+  const harness = await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  expect(harness).toContain("Server: Fixture server")
+  expect(harness).toContain("This project: /fixture/project")
+  app.mockInput.pressEnter()
+  const external = await app.waitForFrame((frame) => frame.includes("2026-12-07"))
+  expect(external.match(/Same title/g)).toHaveLength(2)
+  expect(external).toContain("sion-A")
+  expect(external).toContain("sion-B")
+  expect(listed).toEqual([{ ...scope, harnessID: "fixture", cursor: undefined }])
+  app.mockInput.pressKey("r", { ctrl: true })
+  app.mockInput.pressKey("d", { ctrl: true })
+  app.mockInput.pressKey("d", { ctrl: true })
+  app.mockInput.pressKey("f", { ctrl: true })
+  app.mockInput.pressKey("a", { ctrl: true })
+  app.mockInput.pressArrow("down")
+  app.mockInput.pressEnter()
+  const review = await app.waitForFrame((frame) => frame.includes(longID))
+  expect(review).toContain("Open existing session")
+  expect(review).not.toContain("Rename session")
+  expect(opened).toEqual([])
+  expect(nativeWrites).toEqual([])
+  expect(nativeLists).toHaveLength(nativeCount)
+  app.mockInput.pressEnter()
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Opening existing session"))
+  expect(opened).toEqual([{ ...scope, harnessID: "fixture", externalID: longID }])
+  pending.resolve({
+    type: "opened",
+    binding: { ...opened[0], sessionID: "ses_returned_binding", history: "unavailable" },
+  })
+  const verified = await app.waitForFrame((frame) => frame.includes("ses_returned_binding"))
+  expect(verified).toContain("Earlier messages aren’t shown")
+  expect(setup.route.data.type).toBe("home")
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Native session"))
+  expect(nativeLists.at(-1)?.searchParams.get("project")).toBe(scopeAfterToggle)
+  app.mockInput.pressEscape()
+  await app.waitFor(() => app.renderer.currentFocusedRenderable?.id === "before-picker")
+})
+
+test("narrow picker retains exact manual ID on refusal and rejects a mismatched binding", async () => {
+  const id = "External/Case Sensitive:007"
+  const requests: Parameters<ExternalSessionSource["open"]>[0][] = []
+  const source = externalSource({
+    harnesses: [{ id: "manual", label: "Manual CLI", canList: false }],
+    list: async () => {
+      throw new Error("must not list")
+    },
+    open: async (target) => {
+      requests.push(target)
+      if (requests.length === 1) return { type: "busy" }
+      if (requests.length === 3) throw new Error("response lost")
+      return {
+        type: "opened",
+        binding: { ...target, project: "/other", sessionID: "ses_wrong", history: "available" },
+      }
+    },
+  })
+  await using setup = await renderSessionList([], undefined, { width: 44, newDesigns: true, external: () => source })
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Manual CLI"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Enter session ID"))
+  app.mockInput.pressKey("e", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Review exact ID"),
+  )
+  app.mockInput.pressEnter()
+  expect(requests).toEqual([])
+  await app.mockInput.typeText(id)
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Open existing session"))
+  expect(requests).toEqual([])
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("still open"))
+  app.mockInput.pressKey("b", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Review exact ID"),
+  )
+  app.mockInput.pressEnter()
+  app.mockInput.pressEnter()
+  const refused = await app.waitForFrame((frame) => frame.includes("different or"))
+  expect(refused).not.toContain("ses_wrong")
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("verify the restore outcome"))
+  expect(requests).toEqual(Array.from({ length: 3 }, () => ({ ...scope, harnessID: "manual", externalID: id })))
+  app.mockInput.pressEscape()
+  await app.waitFor(() => app.renderer.currentFocusedRenderable?.id === "before-picker")
+})
+
+test("list failure can refresh; pagination preserves the identified row across a reorder", async () => {
+  const requests: (string | undefined)[] = []
+  const source = externalSource({
+    list: async ({ cursor }) => {
+      requests.push(cursor)
+      if (requests.length === 1) throw new Error("temporary failure")
+      if (cursor) return { sessions: [{ id: "more-entry", title: "Next page" }] }
+      const ids = requests.length === 2 ? [otherID, longID] : [longID, otherID]
+      return { sessions: ids.map((id) => ({ id, title: id === longID ? "Selected row" : "First row" })), next: "more" }
+    },
+  })
+  await using setup = await renderSessionList([], undefined, { external: () => source })
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Could not list sessions"))
+  app.mockInput.pressKey("g", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Selected row"))
+  app.mockInput.pressKey("o", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Next page"))
+  await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
+  await app.mockInput.typeText("provider")
+  await app.waitForFrame((frame) => frame.includes("First row") && !frame.includes("Next page"))
+  app.mockInput.pressArrow("down")
+  app.mockInput.pressKey("g", { ctrl: true })
+  await app.waitForFrame((frame) => frame.indexOf("Selected row") < frame.indexOf("First row"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes(longID))
+  expect(requests).toEqual([undefined, undefined, "more", undefined])
+})
+
+test("a response from the previous server is ignored after switching capability", async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<ExternalSessionSource["open"]>>>()
+  const started = Promise.withResolvers<{ signal: AbortSignal; target: Parameters<ExternalSessionSource["open"]>[0] }>()
+  const source = externalSource({
+    list: async () => ({ sessions: [{ id: longID, title: "Old server session" }] }),
+    open: async (target, signal) => {
+      started.resolve({ signal, target })
+      return pending.promise
+    },
+  })
+  const newScope = { ...scope, server: "New server" }
+  const newRequests: Parameters<ExternalSessionSource["open"]>[0][] = []
+  const nextSource = externalSource({
+    scope: newScope,
+    list: async () => ({ sessions: [{ id: longID, title: "New server session" }] }),
+    open: async (target) => {
+      newRequests.push(target)
+      return { type: "opened", binding: { ...target, sessionID: "ses_new", history: "available" } }
+    },
+  })
+  const [capability, setCapability] = createSignal(source)
+  await using setup = await renderSessionList([session("ses_native", "Native session", 1)], undefined, {
+    external: capability,
+  })
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("Native session"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Old server session"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Open existing session"))
+  app.mockInput.pressEnter()
+  const { signal, target } = await started.promise
+  setCapability(nextSource)
+  expect(signal.aborted).toBe(true)
+  const frame = await app.waitForFrame((frame) => frame.includes("Native session"))
+  expect(frame).not.toContain("Opening existing session")
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("New server"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("New server session"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes(longID))
+  pending.resolve({ type: "opened", binding: { ...target, sessionID: "ses_stale", history: "available" } })
+  await pending.promise
+  await app.renderOnce()
+  expect(app.captureCharFrame()).not.toContain("ses_stale")
+  app.mockInput.pressEscape()
+  await app.waitFor(() => app.renderer.currentFocusedRenderable?.id === "before-picker")
+  expect(newRequests).toEqual([])
+  expect(setup.route.data.type).toBe("home")
 })

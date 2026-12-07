@@ -1,0 +1,309 @@
+import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { Keymap } from "../context/keymap"
+import { useTheme } from "../context/theme"
+import { DIALOG_LIST_INSET, DialogHeader, DialogLayout } from "../ui/dialog"
+import { DialogSelect } from "../ui/dialog-select"
+
+type Scope = { server: string; project: string }
+type Harness = { id: string; label: string; canList: boolean }
+type Session = { id: string; title?: string; updated?: string }
+type Target = Scope & { harnessID: string; externalID: string }
+type Binding = Target & { sessionID: string; history: "available" | "unavailable" }
+type OpenResult = { type: "opened"; binding: Binding } | { type: "busy" | "not-found" | "unsupported" | "unavailable" }
+
+// A fixture seam, not a transport contract. Do not supply it in production until
+// the selected server advertises restore and the session view can guard first send.
+// Replace the source object when its server, project or capability changes.
+export type ExternalSessionSource = {
+  scope: Scope
+  harnesses: readonly Harness[]
+  list(
+    request: Scope & { harnessID: string; cursor?: string },
+    signal: AbortSignal,
+  ): Promise<{ sessions: Session[]; next?: string }>
+  open(request: Target, signal: AbortSignal): Promise<OpenResult>
+}
+
+export function DialogExternalSessionList(props: { source: ExternalSessionSource }) {
+  const theme = useTheme().surface("dialog")
+  const [harness, setHarness] = createSignal<Harness>()
+
+  return (
+    <>
+      <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+        <text fg={theme.text.muted} wrapMode="char">
+          Server: {props.source.scope.server}
+        </text>
+        <text fg={theme.text.muted} wrapMode="char">
+          This project: {props.source.scope.project}
+        </text>
+      </box>
+      <Show
+        when={harness()}
+        keyed
+        fallback={
+          <DialogSelect
+            title="Choose a harness"
+            placeholder="Search configured harnesses"
+            renderFilter={props.source.harnesses.length > 1}
+            options={props.source.harnesses.map((item) => ({ title: item.label, value: item }))}
+            onSelect={(option) => setHarness(option.value)}
+            emptyView={
+              <ExternalStatus message="No external harnesses are available on this server for this project." />
+            }
+          />
+        }
+      >
+        {(harness) => (
+          <DialogHarnessSessions source={props.source} harness={harness} onBack={() => setHarness(undefined)} />
+        )}
+      </Show>
+    </>
+  )
+}
+
+function DialogHarnessSessions(props: { source: ExternalSessionSource; harness: Harness; onBack: () => void }) {
+  const [sessions, setSessions] = createSignal<Session[]>([])
+  const [next, setNext] = createSignal<string>()
+  const [listing, setListing] = createSignal(false)
+  const [listError, setListError] = createSignal(false)
+  const [mode, setMode] = createSignal<"list" | "manual" | "review">("list")
+  const [reviewFrom, setReviewFrom] = createSignal<"list" | "manual">("list")
+  const [draft, setDraft] = createSignal("")
+  const [selected, setSelected] = createSignal<string>()
+  const [target, setTarget] = createSignal<string>()
+  const [opening, setOpening] = createSignal(false)
+  const [openError, setOpenError] = createSignal<string>()
+  const [binding, setBinding] = createSignal<Binding>()
+  const requests = new AbortController()
+  const signal = requests.signal
+  onCleanup(() => requests.abort())
+
+  async function load(cursor?: string) {
+    if (listing() || !props.harness.canList) return
+    setListing(true)
+    setListError(false)
+    try {
+      const page = await props.source.list({ ...props.source.scope, harnessID: props.harness.id, cursor }, signal)
+      if (signal.aborted) return
+      const rows = new Map((cursor ? sessions() : []).map((session) => [session.id, session]))
+      for (const session of page.sessions) rows.set(session.id, session)
+      setSessions([...rows.values()])
+      setNext(page.next)
+    } catch {
+      if (!signal.aborted) setListError(true)
+    } finally {
+      if (!signal.aborted) setListing(false)
+    }
+  }
+  onMount(() => void load())
+
+  function review(id: string) {
+    if (!id.trim()) return
+    setReviewFrom(mode() === "manual" ? "manual" : "list")
+    setTarget(id)
+    setOpenError(undefined)
+    setMode("review")
+  }
+
+  async function open() {
+    const externalID = target()
+    if (opening() || binding() || externalID === undefined) return
+    const request = { ...props.source.scope, harnessID: props.harness.id, externalID }
+    setOpening(true)
+    setOpenError(undefined)
+    try {
+      const result = await props.source.open(request, signal)
+      if (signal.aborted) return
+      if (result.type !== "opened") {
+        setOpenError(openErrors[result.type])
+        return
+      }
+      const value = result.binding
+      if (
+        value.server !== request.server ||
+        value.project !== request.project ||
+        value.harnessID !== request.harnessID ||
+        value.externalID !== request.externalID ||
+        !value.sessionID.trim()
+      ) {
+        setOpenError("The server returned a different or incomplete binding. No session view was opened.")
+        return
+      }
+      setBinding(value)
+    } catch {
+      if (!signal.aborted) setOpenError("Could not verify the restore outcome. No session view was opened.")
+    } finally {
+      if (!signal.aborted) setOpening(false)
+    }
+  }
+
+  const options = createMemo(() =>
+    sessions().map((session) => ({
+      title: session.title || "Untitled session",
+      footer: [
+        session.id.length > 15 ? `${session.id.slice(0, 8)}…${session.id.slice(-6)}` : session.id,
+        session.updated,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      value: session.id,
+    })),
+  )
+  const listStatus = () => {
+    if (listing()) return "Loading sessions…"
+    if (listError()) return "Could not list sessions. Refresh or enter an exact ID."
+    if (!props.harness.canList) return "This harness does not list sessions. Enter an exact ID."
+    return "No sessions in this project"
+  }
+  const back = { bind: "ctrl+b", title: "Back", group: "Dialog" } as const
+  const backToInput = () => {
+    if (!opening() && !binding()) setMode(reviewFrom())
+  }
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    enabled: mode() === "review" && !binding(),
+    commands: [
+      { ...back, run: backToInput },
+      { id: "dialog.select.submit", title: "Open existing session", group: "Dialog", run: () => void open() },
+    ],
+  }))
+
+  return (
+    <Show
+      when={mode() === "review"}
+      fallback={
+        <Show
+          when={mode() === "manual"}
+          fallback={
+            <DialogSelect
+              title={props.harness.label}
+              placeholder="Search external sessions"
+              renderFilter={props.harness.canList}
+              options={options()}
+              search={(query) => {
+                const needle = query.toLowerCase().trim()
+                return options().filter(
+                  (row) => row.title.toLowerCase().includes(needle) || row.value.toLowerCase().includes(needle),
+                )
+              }}
+              ref={(ref) => {
+                const id = selected()
+                if (id !== undefined) ref.moveTo(id)
+              }}
+              onSelect={(option) => {
+                if (listing()) return
+                setSelected(option.value)
+                review(option.value)
+              }}
+              bindings={[{ ...back, run: props.onBack }]}
+              footerHints={[{ title: "harnesses", label: "ctrl+b" }]}
+              actions={[
+                {
+                  command: "dialog.external_session.manual",
+                  title: "Enter session ID",
+                  bind: "ctrl+e",
+                  selection: "none",
+                  onTrigger: () => setMode("manual"),
+                },
+                {
+                  command: "dialog.external_session.refresh",
+                  title: "refresh",
+                  bind: "ctrl+g",
+                  selection: "none",
+                  hidden: !props.harness.canList,
+                  onTrigger: () => void load(),
+                },
+                {
+                  command: "dialog.external_session.more",
+                  title: "load more",
+                  bind: "ctrl+o",
+                  selection: "none",
+                  hidden: !next(),
+                  onTrigger: () => void load(next()),
+                },
+              ]}
+              emptyView={<ExternalStatus message={listStatus()} error={listError()} />}
+              noMatchView={<ExternalStatus message={sessions().length ? "No matching sessions" : listStatus()} />}
+              footer={
+                sessions().length && (listing() || listError()) ? (
+                  <ExternalStatus message={listStatus()} error={listError()} inset={0} />
+                ) : undefined
+              }
+            />
+          }
+        >
+          <DialogSelect
+            title={`Enter session ID · ${props.harness.label}`}
+            placeholder="Exact external session ID"
+            skipFilter
+            options={[{ title: "Review exact ID", value: "review" }]}
+            ref={(ref) => ref.setFilter(draft())}
+            onFilter={setDraft}
+            onSelect={() => review(draft())}
+            bindings={[{ ...back, run: () => void setMode("list") }]}
+            footerHints={[{ title: "back", label: "ctrl+b" }]}
+          />
+        </Show>
+      }
+    >
+      <DialogLayout
+        header={<DialogHeader title={props.harness.label} />}
+        footer={
+          binding()
+            ? undefined
+            : {
+                actions: {
+                  secondary: [{ title: "Back", key: "ctrl+b", disabled: opening(), onTrigger: backToInput }],
+                  primary: [
+                    {
+                      title: "Open existing session",
+                      command: "dialog.select.submit",
+                      disabled: opening(),
+                      onTrigger: () => void open(),
+                    },
+                  ],
+                },
+              }
+        }
+      >
+        <ExternalStatus message={`External ID: ${target()}`} inset={0} />
+        <Show when={opening()}>
+          <ExternalStatus message="Opening existing session…" inset={0} />
+        </Show>
+        <Show when={openError()}>{(message) => <ExternalStatus message={message()} error inset={0} />}</Show>
+        <Show when={binding()}>
+          {(value) => (
+            <>
+              <ExternalStatus message={`Verified OpenCode session: ${value().sessionID}`} inset={0} />
+              <Show when={value().history === "unavailable"}>
+                <ExternalStatus
+                  message="Earlier messages aren’t shown. The harness still has its conversation context."
+                  inset={0}
+                />
+              </Show>
+            </>
+          )}
+        </Show>
+      </DialogLayout>
+    </Show>
+  )
+}
+
+const openErrors = {
+  busy: "This session is still open in its original harness. Close it there, then try again.",
+  "not-found": "This exact session ID was not found. Go back to refresh or enter another ID.",
+  unsupported: "This harness cannot restore this session.",
+  unavailable: "This server does not offer external restore.",
+}
+
+function ExternalStatus(props: { message: string; error?: boolean; inset?: number }) {
+  const theme = useTheme().surface("dialog")
+  return (
+    <box paddingLeft={props.inset ?? DIALOG_LIST_INSET} paddingRight={props.inset ?? DIALOG_LIST_INSET}>
+      <text fg={props.error ? theme.text.feedback.error.base : theme.text.muted} wrapMode="char">
+        {props.message}
+      </text>
+    </box>
+  )
+}
