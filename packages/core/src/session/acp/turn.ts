@@ -173,17 +173,15 @@ export const make = Effect.gen(function* () {
   const self = LocationServiceMap.canonical(
     Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
   )
-  const sessions = new Map<
-    string,
-    {
-      cwd: string
-      backendID: string
-      peer: Peer
-      client: Client
-      closed: boolean
-      idle?: ReturnType<typeof setTimeout>
-    }
-  >()
+  type PeerOwner = {
+    cwd: string
+    backendID: string
+    peer: Peer
+    client: Client
+    closed: boolean
+    idle?: ReturnType<typeof setTimeout>
+  }
+  const sessions = new Map<string, PeerOwner>()
   const remove = async (id: string, owner = sessions.get(id)) => {
     if (!owner) return
     owner.closed = true
@@ -221,7 +219,7 @@ export const make = Effect.gen(function* () {
         AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
         resume,
       )
-      const entry = { cwd, backendID: backend.id, peer, client, closed: false }
+      const entry: PeerOwner = { cwd, backendID: backend.id, peer, client, closed: false }
       sessions.set(sessionID, entry)
       void peer.closed
         .then(() => {

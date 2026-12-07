@@ -45,7 +45,12 @@ it.live("retries a canonical target after verification and closure without proje
     const first = yield* open("/fixture/child/..")
     const second = yield* open("/fixture")
     expect(second).toEqual(first)
-    expect(first.target).toEqual({ directory: "/fixture", workspaceID: undefined, backendID: "fixture", sessionId })
+    expect(first.target).toEqual({
+      directory: AbsolutePath.make("/fixture"),
+      workspaceID: undefined,
+      backendID: "fixture",
+      sessionId,
+    })
     expect(calls).toEqual([["/fixture", sessionId], "closed", ["/fixture", sessionId], "closed"])
     const database = yield* Database.Service
     const kv = yield* KV.Service
