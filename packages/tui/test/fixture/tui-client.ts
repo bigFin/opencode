@@ -67,14 +67,23 @@ export function createEventStream() {
 export type FetchHandler = (url: URL, request: Request) => Response | undefined | Promise<Response | undefined>
 
 export const sessionReadOnlyProjection = {
+  openapi: "3.1.0",
+  info: { title: "opencode HttpApi", version: "0.0.1" },
   paths: {
+    "/api/experimental/external-session": { get: {} },
+    "/api/experimental/external-session/open": { post: {} },
     "/api/session/{sessionID}": {
       get: {
+        operationId: "session.get",
         responses: {
           "200": {
             content: {
               "application/json": {
-                schema: { properties: { data: { $ref: "#/components/schemas/Session.ReadInfo" } } },
+                schema: {
+                  type: "object",
+                  properties: { data: { $ref: "#/components/schemas/Session.ReadInfo" } },
+                  required: ["data"],
+                },
               },
             },
           },

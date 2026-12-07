@@ -5,6 +5,7 @@ import { createEffect, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
+import { validSessionRead } from "./session-access"
 import { useTranscriptMedia } from "../config/flag"
 
 export { locationKey } from "@opencode/client/solid"
@@ -17,7 +18,22 @@ export const { use: useData, provider: DataProvider, context: DataContext } = cr
     const transcriptMedia = useTranscriptMedia()
     const data = createData({
       // Only the transcript store reads stored media as `media:<hash>` refs; plugins and other callers keep inline bytes.
-      api: () => withMediaRefs(client.api),
+      api: () => {
+        const api = withMediaRefs(client.api)
+        return {
+          ...api,
+          session: {
+            ...api.session,
+            // Tabs prefetch concurrently with the authoritative access read.
+            // Do not let malformed metadata crash that view before it can fail closed.
+            async get(input, options) {
+              const info = await api.session.get(input, options)
+              if (!validSessionRead(info, input.sessionID)) throw new Error("Invalid session response")
+              return info
+            },
+          },
+        }
+      },
       event: client.event,
       connection: client.connection,
       directory: props.directory,

@@ -534,7 +534,8 @@ function App() {
   // Remember positive reads and adoptions so an omitted marker can never turn
   // a known wrapper into an ordinary session, even on restart or downgrade.
   const [readOnly, updateReadOnly] = storage.store("external-read-only", { initial: { ids: [] as string[] } })
-  const seenReadOnly = new Set<string>()
+  const seenReadOnly = new Set<string>(readOnly.ids)
+  createEffect(() => readOnly.ids.forEach((id) => seenReadOnly.add(id)))
   const rememberReadOnly = (id: string) => {
     if (seenReadOnly.has(id) || readOnly.ids.includes(id)) return
     seenReadOnly.add(id)
@@ -1556,7 +1557,7 @@ function App() {
                           <SessionFrame
                             sessionID={sessionID}
                             verticalTabsWidth={verticalTabsVisible() ? tabsResize.size() : 0}
-                            canMutate={sessionAccess.connectionGuard()}
+                            canMutate={sessionAccess.writeGuard()}
                           />
                         </Show>
                       )

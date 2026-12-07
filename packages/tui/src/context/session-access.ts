@@ -16,6 +16,14 @@ type ReadResult =
 
 const decodeSession = Schema.decodeUnknownOption(Session.ReadInfo)
 const markerRef = "#/components/schemas/Session.ReadInfo"
+const ordinaryRef = "#/components/schemas/Session.Info"
+const sessionPath = "/api/session/{sessionID}"
+const restorePath = "/api/experimental/external-session"
+
+type Projection = {
+  kind: "marked" | "legacy" | "incompatible" | "unknown"
+  restore: boolean
+}
 
 function property(value: unknown, key: string): unknown {
   return isRecord(value) ? value[key] : undefined
@@ -25,38 +33,82 @@ function at(value: unknown, ...keys: string[]) {
   return keys.reduce<unknown>(property, value)
 }
 
-// The catalog and the server version do not establish whether session.get
-// supports the marker. Check the advertised GET response, not just the
-// presence of a component with the right name.
-export function supportsSessionReadOnly(document: unknown) {
-  const response = at(
-    document,
-    "paths",
-    "/api/session/{sessionID}",
-    "get",
-    "responses",
-    "200",
-    "content",
-    "application/json",
-    "schema",
+const unknownProjection: Projection = { kind: "unknown", restore: false }
+
+// Recognize the stock response contract, not a server version or an HTTP error.
+// Absence is only useful after the document and session GET shape are recognized.
+export function classifySessionProjection(document: unknown): Projection {
+  const version = property(document, "openapi")
+  const info = property(document, "info")
+  const paths = property(document, "paths")
+  const schemas = at(document, "components", "schemas")
+  if (
+    typeof version !== "string" ||
+    !/^3\.[01]\.\d+$/.test(version) ||
+    typeof property(info, "title") !== "string" ||
+    typeof property(info, "version") !== "string" ||
+    !isRecord(paths) ||
+    !isRecord(schemas)
   )
-  const marker = at(document, "components", "schemas", "Session.ReadInfo", "properties", "experimental")
+    return unknownProjection
+
+  const get = at(paths, sessionPath, "get")
+  const response = at(get, "responses", "200", "content", "application/json", "schema")
+  const fields = at(response, "properties", "data", "$ref")
+  const envelopeRequired = property(response, "required")
+  if (
+    property(get, "operationId") !== "session.get" ||
+    property(response, "type") !== "object" ||
+    !Array.isArray(envelopeRequired) ||
+    !envelopeRequired.includes("data")
+  )
+    return unknownProjection
+
+  const marker = at(schemas, "Session.ReadInfo", "properties", "experimental")
   const required = property(marker, "required")
   const values = at(marker, "properties", "readOnly", "enum")
-  return (
-    at(response, "properties", "data", "$ref") === markerRef &&
+  if (
+    fields === markerRef &&
     Array.isArray(required) &&
     required.includes("readOnly") &&
     Array.isArray(values) &&
     values.length === 1 &&
     values[0] === true
   )
+    return {
+      kind: "marked",
+      restore: isRecord(at(paths, restorePath, "get")) && isRecord(at(paths, `${restorePath}/open`, "post")),
+    }
+
+  if (Object.keys(paths).some((path) => path === restorePath || path.startsWith(`${restorePath}/`)))
+    return { kind: "incompatible", restore: false }
+
+  const ordinary = schemas["Session.Info"]
+  const ordinaryProperties = property(ordinary, "properties")
+  const ordinaryRequired = property(ordinary, "required")
+  if (
+    fields === ordinaryRef &&
+    !Object.hasOwn(schemas, "Session.ReadInfo") &&
+    property(ordinary, "type") === "object" &&
+    isRecord(ordinaryProperties) &&
+    !Object.hasOwn(ordinaryProperties, "experimental") &&
+    Array.isArray(ordinaryRequired) &&
+    ["id", "projectID", "cost", "tokens", "time", "location"].every(
+      (key) => ordinaryRequired.includes(key) && isRecord(ordinaryProperties[key]),
+    )
+  )
+    return { kind: "legacy", restore: false }
+  return unknownProjection
 }
 
 async function readSessionAccess(api: OpenCodeClient, sessionID: string, signal: AbortSignal): Promise<ReadResult> {
   const info = await api.session.get({ sessionID }, { signal })
-  if (info?.id !== sessionID || Option.isNone(decodeSession(info))) return { type: "unverified" }
+  if (!validSessionRead(info, sessionID)) return { type: "unverified" }
   return { type: info.experimental?.readOnly === true ? "read-only" : "unmarked", info }
+}
+
+export function validSessionRead(info: SessionReadInfo | undefined, sessionID: string): info is SessionReadInfo {
+  return info?.id === sessionID && Option.isSome(decodeSession(info))
 }
 
 export function createSessionAccess(input: {
@@ -73,7 +125,7 @@ export function createSessionAccess(input: {
   type Origin = NonNullable<ReturnType<typeof origin>>
   const sameOrigin = (server: Origin) =>
     origin() === server && input.client.api === server.api && input.client.url === server.url
-  const [projection, setProjection] = createSignal<{ server: Origin; supported: boolean }>()
+  const [projection, setProjection] = createSignal<{ server: Origin; result: Projection }>()
   const [projectionRetry, retryProjection] = createSignal(0)
   createEffect(() => {
     projectionRetry()
@@ -87,13 +139,14 @@ export function createSessionAccess(input: {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
     void fetch(new URL("openapi.json", url), { headers: server.headers, signal, redirect: "error" })
       .then(async (response) => {
-        if (response.ok) return supportsSessionReadOnly(await response.json())
+        if (response.ok) return classifySessionProjection(await response.json())
         await response.body?.cancel()
-        return false
+        return unknownProjection
       })
-      .catch(() => false)
-      .then((supported) => {
-        if (!controller.signal.aborted && sameOrigin(server)) setProjection({ server, supported })
+      .catch(() => unknownProjection)
+      .then((result) => {
+        if (!controller.signal.aborted && sameOrigin(server))
+          setProjection({ server, result: signal.aborted ? unknownProjection : result })
       })
   })
 
@@ -136,7 +189,9 @@ export function createSessionAccess(input: {
     if (input.knownReadOnly(request.id)) return { type: "unverified" }
     const capability = projection()
     if (capability?.server !== request.server) return { type: "pending" }
-    return capability.supported ? { type: "ordinary", info: value.result.info } : { type: "unverified" }
+    return capability.result.kind === "marked" || capability.result.kind === "legacy"
+      ? { type: "ordinary", info: value.result.info }
+      : { type: "unverified" }
   }
 
   return {
@@ -145,13 +200,17 @@ export function createSessionAccess(input: {
       const server = origin()
       return () => !!server && sameOrigin(server)
     },
+    writeGuard() {
+      const request = target()
+      return () => !!request && target() === request && status().type === "ordinary"
+    },
     supported: () => {
       const value = projection()
-      return !!value?.supported && sameOrigin(value.server)
+      return !!value?.result.restore && sameOrigin(value.server)
     },
     retry() {
       const capability = projection()
-      if (!capability?.supported || !sameOrigin(capability.server)) retryProjection((count) => count + 1)
+      if (capability?.result.kind !== "marked" || !sameOrigin(capability.server)) retryProjection((count) => count + 1)
       retryRead((count) => count + 1)
     },
     ordinary() {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import { supportsSessionReadOnly } from "../src/context/session-access"
+import { classifySessionProjection } from "../src/context/session-access"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json, sessionReadOnlyProjection } from "./fixture/tui-client"
@@ -71,15 +71,131 @@ async function tryComposer(setup: Awaited<ReturnType<typeof createAppFixture>>) 
   expect(frame).not.toContain("Queued prompts")
 }
 
-test("recognizes the actual marker projection, not an unreferenced component or old GET shape", async () => {
-  const document = await Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
-  expect(supportsSessionReadOnly(document)).toBe(true)
-  const old = structuredClone(sessionReadOnlyProjection)
-  old.paths["/api/session/{sessionID}"].get.responses[200].content["application/json"].schema.properties.data.$ref =
+const document = () => Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
+
+// The pre-marker server used the same envelope with Session.Info, which
+// remains in the current document for ordinary list responses.
+async function legacyDocument() {
+  const stock = await document()
+  delete stock.paths[endpoint]
+  delete stock.paths[`${endpoint}/open`]
+  delete stock.components.schemas["Session.ReadInfo"]
+  stock.paths["/api/session/{sessionID}"].get.responses[200].content["application/json"].schema.properties.data.$ref =
     "#/components/schemas/Session.Info"
-  expect(supportsSessionReadOnly(old)).toBe(false)
-  expect(supportsSessionReadOnly({ components: document.components })).toBe(false)
+  return stock
+}
+
+test("classifies the advertised session GET and keeps incomplete documents out of the legacy path", async () => {
+  const marked = await document()
+  const legacy = await legacyDocument()
+  expect(classifySessionProjection(marked)).toEqual({ kind: "marked", restore: true })
+  expect(classifySessionProjection(legacy)).toEqual({ kind: "legacy", restore: false })
+  expect(classifySessionProjection({ components: marked.components }).kind).toBe("unknown")
+  const get = legacy.paths["/api/session/{sessionID}"].get
+  expect(classifySessionProjection({ ...legacy, paths: { "/api/session/{sessionID}": { get: {} } } }).kind).toBe(
+    "unknown",
+  )
+  expect(
+    classifySessionProjection({ ...legacy, paths: { "/api/session/{sessionID}": { get }, [`${endpoint}/open`]: {} } })
+      .kind,
+  ).toBe("incompatible")
+  legacy.components.schemas["Session.ReadInfo"] = marked.components.schemas["Session.ReadInfo"]
+  expect(classifySessionProjection(legacy).kind).toBe("unknown")
 })
+
+test("flag-off stock session waits for an exact read, then Enter sends an ordinary prompt once", async () => {
+  const id = `ses_legacy_${crypto.randomUUID()}`
+  const stock = await legacyDocument()
+  const gate = Promise.withResolvers<void>()
+  const sent = Promise.withResolvers<unknown>()
+  const writesSeen: string[] = []
+  const location = { directory, project: { id: scope.projectID, directory, canonical: directory } }
+  await using setup = await createAppFixture({
+    args: { sessionID: id },
+    config: { ...config, tabs: { mode: "off" } },
+    fetch: async (url, request) => {
+      if (url.pathname === "/openapi.json") return json(stock)
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "fixture", name: "Fixture" }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "draft", providerID: "fixture", name: "Draft", variants: [] }] })
+      if (writes(url.pathname, request)) writesSeen.push(url.pathname)
+      if (url.pathname === `/api/session/${id}/model`) return new Response(null, { status: 204 })
+      if (url.pathname === `/api/session/${id}/prompt`) {
+        sent.resolve(await request.json())
+        return json({ data: {} })
+      }
+      if (url.pathname === `/api/session/${id}`) {
+        await gate.promise
+        return json({
+          data: {
+            ...session(id, "Stock fixture"),
+            agent: "build",
+            model: { providerID: "fixture", id: "draft" },
+          },
+        })
+      }
+      if (url.pathname.startsWith(`/api/session/${id}/`)) return json({ data: [], cursor: {} })
+    },
+  })
+  try {
+    await setup.waitForFrame((frame) => frame.includes("Checking session access"))
+    await tryComposer(setup)
+    expect(writesSeen).toEqual([])
+    gate.resolve()
+    await setup.waitForFrame(
+      (frame) => frame.includes("Draft") && setup.renderer.currentFocusedRenderable instanceof TextareaRenderable,
+    )
+    await setup.mockInput.typeText("legacy keyboard fixture")
+    setup.mockInput.pressEnter()
+    expect(await sent.promise).toMatchObject({ text: "legacy keyboard fixture" })
+    expect(writesSeen).toEqual([`/api/session/${id}/model`, `/api/session/${id}/prompt`])
+  } finally {
+    gate.resolve()
+  }
+})
+
+test.each(["http-error", "partial", "malformed-read"])(
+  "%s blocks composer and cannot trigger external discovery",
+  async (mode) => {
+    const stock = await legacyDocument()
+    let probeUnavailable = mode === "http-error"
+    if (mode === "partial") stock.paths[endpoint] = { get: {} }
+    const requests: string[] = []
+    await using setup = await createAppFixture({
+      args: { sessionID: wrapperID },
+      config: { ...config, ...(mode === "partial" ? { experimental: { external_session_restore: true } } : {}) },
+      height: 35,
+      fetch: (url, request) => {
+        if (writes(url.pathname, request) || url.pathname.startsWith(endpoint)) requests.push(url.pathname)
+        if (url.pathname === "/openapi.json")
+          return probeUnavailable ? new Response(null, { status: 404 }) : json(stock)
+        if (url.pathname === "/api/session") return json({ data: [session(nativeID, "Native fixture")], cursor: {} })
+        if (url.pathname === `/api/session/${wrapperID}`)
+          return json({ data: mode === "malformed-read" ? { id: wrapperID } : session(wrapperID, "Unmarked fixture") })
+        if (url.pathname === `/api/session/${wrapperID}/message`) return json({ data: [], cursor: {} })
+        if (url.pathname.startsWith(`/api/session/${wrapperID}/`)) return json({ data: [] })
+      },
+    })
+    await setup.waitForFrame((frame) => frame.includes("Could not verify"))
+    await tryComposer(setup)
+    setup.mockInput.pressKey("p", { ctrl: true })
+    await setup.waitForFrame((frame) => frame.includes("Commands"))
+    await setup.mockInput.typeText("Switch session")
+    setup.mockInput.pressEnter()
+    const picker = await setup.waitForFrame((frame) => frame.includes("Native fixture"))
+    expect(picker).not.toContain("External harnesses")
+    if (probeUnavailable) {
+      setup.mockInput.pressEscape()
+      await setup.waitForFrame((frame) => frame.includes("Could not verify") && !frame.includes("Native fixture"))
+      probeUnavailable = false
+      setup.mockInput.pressKey("r")
+      await setup.waitFor(() => setup.renderer.currentFocusedRenderable instanceof TextareaRenderable)
+    }
+    expect(requests).toEqual([])
+  },
+)
 
 test("opt-in picker adopts only the returned wrapper ID, then rechecks it after reopening", async () => {
   const requests: { path: string; method: string; query: string; body?: unknown }[] = []
@@ -285,6 +401,7 @@ test("continue with no previous session leaves the checking placeholder and open
 })
 
 test("a delayed ordinary read from a dropped connection cannot enable the same ID after reconnect", async () => {
+  const stock = await legacyDocument()
   const oldRead = Promise.withResolvers<void>()
   const currentRead = Promise.withResolvers<void>()
   let reads = 0
@@ -294,6 +411,7 @@ test("a delayed ordinary read from a dropped connection cannot enable the same I
     config: { ...config, tabs: { mode: "off" } },
     fetch: async (url, request) => {
       if (writes(url.pathname, request)) sessionWrites.push(url.pathname)
+      if (url.pathname === "/openapi.json") return json(stock)
       if (url.pathname !== `/api/session/${wrapperID}`) return undefined
       if (++reads === 1) {
         await oldRead.promise
