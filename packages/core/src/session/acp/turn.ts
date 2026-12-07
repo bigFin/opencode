@@ -30,7 +30,14 @@ import { SessionAcpPermission } from "./permission.js"
 import { Location } from "../../location.js"
 import { LocationServiceMap } from "../../location-service-map.js"
 import { generateTitle } from "./title.js"
-import { openExistingPeer, prepareOrdinaryPeer, promptExistingOnce, SETUP_MS, type ExistingBinding } from "./peer.js"
+import {
+  openExistingPeer,
+  prepareOrdinaryPeer,
+  promptExistingOnce,
+  SETUP_MS,
+  verifyExistingPeer,
+  type ExistingBinding,
+} from "./peer.js"
 
 export { generateTitle } from "./title.js"
 
@@ -747,14 +754,7 @@ export const make = Effect.gen(function* () {
     // Admission does not hold a writer lease. A later confirmed send reopens and rechecks the exact ID.
     admitExisting: (backend: AcpBackend.Descriptor, binding: ExistingBinding, modelID?: string) =>
       Effect.tryPromise(async (signal) => {
-        const peer = await openExistingPeer(
-          backend,
-          binding,
-          { requestPermission: cancelled, sessionUpdate: () => {} },
-          modelID,
-          signal,
-        )
-        await peer.close()
+        await verifyExistingPeer(backend, binding, modelID, signal)
         return binding
       }),
     // Only call after explicit confirmation and under the future binding operation's session ownership.

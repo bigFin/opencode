@@ -40,6 +40,23 @@ export async function openExistingPeer(
   }
 }
 
+export async function verifyExistingPeer(
+  backend: Pick<AcpBackend.Descriptor, "id" | "connectExisting">,
+  binding: ExistingBinding,
+  modelID: string | undefined,
+  signal: AbortSignal,
+) {
+  const peer = await openExistingPeer(
+    backend,
+    binding,
+    { requestPermission: async () => ({ outcome: { outcome: "cancelled" } }), sessionUpdate: () => {} },
+    modelID,
+    signal,
+  )
+  await peer.close()
+  signal.throwIfAborted()
+}
+
 export async function promptExistingOnce(peer: Peer, ...args: Parameters<Peer["prompt"]>) {
   try {
     return await peer.prompt(...args)

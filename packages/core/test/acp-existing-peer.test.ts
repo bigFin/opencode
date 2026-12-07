@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test"
 import type { Client } from "@agentclientprotocol/sdk"
 import type { Peer } from "../src/session/acp/backend.js"
-import { openExistingPeer, prepareOrdinaryPeer, promptExistingOnce } from "../src/session/acp/peer.js"
+import {
+  openExistingPeer,
+  prepareOrdinaryPeer,
+  promptExistingOnce,
+  verifyExistingPeer,
+} from "../src/session/acp/peer.js"
 
 const binding = { backendID: "fixture", cwd: "/fixture-project", sessionId: "EXACT:Case/001 " }
 const client: Client = {
@@ -57,8 +62,7 @@ function fixture(fail?: "missing" | "busy" | "model" | "mismatch" | "reply") {
 
 test("admits without prompting, then uses only the exact binding after reconnect", async () => {
   const first = fixture()
-  const admitted = await openExistingPeer(first.backend, binding, client, "configured-model", signal)
-  await admitted.close()
+  await verifyExistingPeer(first.backend, binding, "configured-model", signal)
   expect(first.calls).toEqual([["open exact", binding.cwd, binding.sessionId], ["select", "configured-model"], "close"])
 
   const next = fixture()
