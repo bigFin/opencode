@@ -3,14 +3,17 @@ import {
   OpenCode,
   type ExperimentalExternalSessionFirstSendCapabilityInput,
 } from "@opencode/client"
+import { Schema } from "effect"
 import path from "node:path"
 import { isRecord } from "../util/record"
 import type { ExternalFirstSendCapability, FirstSendDestination } from "./external-first-send"
+import { readFirstSendPolicy, sameFirstSendPolicy } from "./external-first-send-policy"
 
 type Review = Parameters<ExternalFirstSendCapability["confirm"]>[0]
 type Receipt = Awaited<ReturnType<ExternalFirstSendCapability["receipt"]>>
 const stopReasons = ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"] as const
 const unavailable = () => new Error("External first-send is unavailable for this binding.")
+const validReviewID = Schema.is(Schema.String.check(Schema.isUUID()))
 
 function receipt(value: unknown, confirmation = false): Receipt {
   if (isRecord(value)) {
@@ -118,31 +121,10 @@ export async function loadExternalFirstSend(options: {
       throw unavailable()
     }
   }
-  try {
-    const result = await sdk.firstSendCapability(input, { signal: readSignal(options.signal) })
-    guard(destination)
-    if (result?.canSend !== true) {
-      if (result?.canSend !== false) return
-      // False may mean a fenced attempt. Only an authorized receipt can
-      // distinguish it from an unapproved backend. Never offer Send here.
-      const existing = await status(destination, options.signal)
-      if (!["unknown", "acknowledged", "prior-attempt", "reserved"].includes(existing.status)) return
-      return {
-        statusOnly: true,
-        initialReceipt: existing,
-        receipt: status,
-        review: async () => {
-          throw unavailable()
-        },
-        confirm: async () => {
-          throw unavailable()
-        },
-      }
-    }
-  } catch {
-    return
-  }
+  const policy = await probe()
+  if (!policy || "statusOnly" in policy) return policy
   return {
+    policy,
     receipt: status,
     async review(draft, signal) {
       guard(draft, signal)
@@ -152,17 +134,23 @@ export async function loadExternalFirstSend(options: {
       try {
         const result = await sdk.firstSendReview({ ...input, text }, { signal: readSignal(signal) })
         guard(draft, signal)
+        const reviewedPolicy = readFirstSendPolicy(result?.policy)
         if (
           request !== generation ||
-          typeof result?.reviewID !== "string" ||
-          !result.reviewID.trim() ||
-          !Number.isFinite(result.expiresAt) ||
-          result.expiresAt <= Date.now()
+          !validReviewID(result?.reviewID) ||
+          !Number.isSafeInteger(result.expiresAt) ||
+          result.expiresAt <= Date.now() ||
+          !reviewedPolicy ||
+          !sameFirstSendPolicy(policy, reviewedPolicy)
         )
           throw unavailable()
-        // The DTO returns only token and deadline. Its association is this
-        // exact request on this selected connection, not an echoed DTO.
-        prepared = Object.freeze({ ...destination, text, reviewID: result.reviewID, expiresAt: result.expiresAt })
+        prepared = Object.freeze({
+          ...destination,
+          text,
+          reviewID: result.reviewID,
+          expiresAt: result.expiresAt,
+          policy: reviewedPolicy,
+        })
         return { status: "ready", review: prepared }
       } catch (cause) {
         if (request === generation && isExternalFirstSendRejectedError(cause) && cause.reason === "slot-unavailable")
@@ -179,14 +167,20 @@ export async function loadExternalFirstSend(options: {
         frozen.reviewID !== review.reviewID ||
         frozen.text !== review.text ||
         frozen.expiresAt !== review.expiresAt ||
-        frozen.expiresAt <= Date.now()
+        frozen.expiresAt <= Date.now() ||
+        !sameFirstSendPolicy(frozen.policy, review.policy)
       )
         throw unavailable()
       prepared = undefined
       try {
         // Not tied to view disposal: leaving the view is not a Stop action.
         // The core coordinator owns the dispatch deadline.
-        const result = await sdk.firstSendConfirm({ ...input, text: frozen.text, reviewID: frozen.reviewID })
+        const result = await sdk.firstSendConfirm({
+          ...input,
+          text: frozen.text,
+          reviewID: frozen.reviewID,
+          policy: { id: frozen.policy.id, revision: frozen.policy.revision },
+        })
         guard(review)
         return receipt(result, true)
       } catch (cause) {
@@ -198,6 +192,8 @@ export async function loadExternalFirstSend(options: {
             case "unsupported":
             case "refused":
             case "setup-failed":
+            case "policy-changed":
+            case "policy-unverified":
               return { status: "not-attempted", reason: cause.reason }
             case "slot-unavailable":
             case "invalid-review":
@@ -207,5 +203,31 @@ export async function loadExternalFirstSend(options: {
         throw unavailable()
       }
     },
+  }
+
+  async function probe() {
+    try {
+      const result = await sdk.firstSendCapability(input, { signal: readSignal(options.signal) })
+      guard(destination)
+      if (result?.canSend === true) return readFirstSendPolicy(result.policy)
+      if (result?.canSend !== false) return
+      // False may mean a fenced attempt. Only an authorized receipt can
+      // distinguish it from an unapproved backend. Never offer Send here.
+      const existing = await status(destination, options.signal)
+      if (!["unknown", "acknowledged", "prior-attempt", "reserved"].includes(existing.status)) return
+      return {
+        statusOnly: true as const,
+        initialReceipt: existing,
+        receipt: status,
+        review: async () => {
+          throw unavailable()
+        },
+        confirm: async () => {
+          throw unavailable()
+        },
+      }
+    } catch {
+      return
+    }
   }
 }

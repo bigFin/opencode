@@ -1,10 +1,12 @@
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createHash } from "node:crypto"
-import { createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
-import { DialogButtons, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { DIALOG_INSET, DialogButtons, DialogHeader, DialogLayout, dialogWidth, useDialog } from "../ui/dialog"
+import { Locale } from "../util/locale"
+import { sameFirstSendPolicy, type FirstSendPolicy } from "./external-first-send-policy"
 
 export type FirstSendDestination = Readonly<{
   server: string
@@ -16,23 +18,27 @@ export type FirstSendDestination = Readonly<{
 }>
 
 type Draft = FirstSendDestination & { readonly text: string }
-type Review = Draft & { readonly reviewID: string; readonly expiresAt: number }
+type Review = Draft & { readonly reviewID: string; readonly expiresAt: number; readonly policy: FirstSendPolicy }
 const stopReasons = ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"] as const
 type Receipt =
   | { status: "not-started" | "reserved" | "unknown" | "legacy-receipt" }
-  | { status: "not-attempted"; reason?: "busy" | "missing" | "unsupported" | "refused" | "setup-failed" }
+  | {
+      status: "not-attempted"
+      reason?: "busy" | "missing" | "unsupported" | "refused" | "setup-failed" | "policy-changed" | "policy-unverified"
+    }
   | { status: "acknowledged"; stopReason: (typeof stopReasons)[number] }
   | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
 
 // A UI contract, not a wire contract. Only a verified, scoped capability may
 // report a definite pre-dispatch refusal. A thrown confirm is always ambiguous.
 export type ExternalFirstSendCapability = {
-  statusOnly?: true
-  initialReceipt?: Receipt
   receipt(destination: FirstSendDestination, signal: AbortSignal): Promise<Receipt>
   review(draft: Draft, signal: AbortSignal): Promise<{ status: "ready"; review: Review } | Receipt>
   confirm(review: Review): Promise<Receipt>
-}
+} & (
+  | { statusOnly: true; initialReceipt: Receipt; policy?: never }
+  | { statusOnly?: never; initialReceipt?: never; policy: FirstSendPolicy }
+)
 
 type Final = Extract<Receipt, { status: "acknowledged" | "prior-attempt" }> | { status: "unknown" | "legacy-receipt" }
 type Attempt = Final | { status: "submitting" }
@@ -65,9 +71,13 @@ function message(receipt: Receipt | Attempt | undefined) {
     case "reserved":
       return "The first send is reserved. Read its status before taking a fresh review."
     case "not-attempted":
-      return receipt.reason === "busy"
-        ? "No prompt was attempted. Close the session in its original harness, then take a fresh review."
-        : "No prompt was attempted. Take a fresh review before sending."
+      if (receipt.reason === "busy")
+        return "No prompt was attempted. Close the session in its original harness, then take a fresh review."
+      if (receipt.reason === "policy-changed")
+        return "No prompt was attempted. The harness policy changed. Reopen this session to check the current policy."
+      if (receipt.reason === "policy-unverified")
+        return "No prompt was attempted. The harness policy could not be verified. Check the server policy before taking a fresh review."
+      return "No prompt was attempted. Take a fresh review before sending."
     case "unknown":
       return "The harness may have received this message. It wasn’t resent."
     case "prior-attempt":
@@ -103,6 +113,7 @@ export function ExternalFirstSend(props: {
   const current = () => !lifetime.signal.aborted && props.current()
   const editable = () =>
     !props.capability.statusOnly &&
+    !!props.capability.policy &&
     !needsStatus() &&
     !props.attempt.get() &&
     (receipt()?.status === "not-started" || receipt()?.status === "not-attempted")
@@ -144,6 +155,11 @@ export function ExternalFirstSend(props: {
 
   async function confirm(value: Review, key: symbol) {
     if (!current() || !editable() || activeReview !== key || dialog.key !== key) return
+    if (!sameFirstSendPolicy(props.capability.policy, value.policy)) {
+      setNotice("The harness policy changed. No prompt was sent.")
+      dialog.clear()
+      return
+    }
     if (value.expiresAt <= Date.now()) {
       setNotice("This review expired. Take a fresh review.")
       dialog.clear()
@@ -204,12 +220,18 @@ export function ExternalFirstSend(props: {
         props.attempt.consumed.has(tokenDigest(value.reviewID)) ||
         !Number.isFinite(value.expiresAt) ||
         value.expiresAt <= Date.now() ||
+        !sameFirstSendPolicy(props.capability.policy, value.policy) ||
         Object.entries(captured).some(([field, expected]) => value[field as keyof Draft] !== expected)
       ) {
-        setNotice("The review did not match this draft and destination. Take a fresh review.")
+        setNotice("The review did not match this draft, destination, and harness policy. Take a fresh review.")
         return
       }
-      const frozen = Object.freeze({ ...captured, reviewID: value.reviewID, expiresAt: value.expiresAt })
+      const frozen = Object.freeze({
+        ...captured,
+        reviewID: value.reviewID,
+        expiresAt: value.expiresAt,
+        policy: Object.freeze({ ...value.policy }),
+      })
       const key = Symbol("external first-send review")
       activeReview = key
       dialog.replace(
@@ -322,17 +344,43 @@ function FirstSendReview(props: { value: Review; harness: string; onConfirm: () 
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   const [active, setActive] = createSignal(0)
-  const height = () => Math.max(2, Math.min(18, Math.floor(dimensions().height / 2)))
+  const width = () => Math.min(dialogWidth("large"), dimensions().width - 2) - 2 * DIALOG_INSET
+  const disclosure = createMemo(() => {
+    if (width() < 32) return []
+    const lines: string[] = []
+    let text = `Harness policy: ${props.value.policy.disclosure}`
+    while (text) {
+      const line = Locale.takeWidth(text, width())
+      if (!line) return []
+      lines.push(line)
+      text = text.slice(line.length)
+    }
+    return lines
+  })
+  // The dialog starts a quarter of the way down the terminal. Reserve room
+  // for its header, gaps, padding, and buttons before sizing the draft pane.
+  const available = () => Math.floor(dimensions().height * 0.75) - 7 - disclosure().length
+  const fits = () => disclosure().length > 0 && available() >= 2
+  const height = () => Math.max(2, Math.min(18, Math.floor(dimensions().height / 2), available()))
+  createEffect(() => {
+    if (!fits()) setActive(0)
+  })
   let scroll: ScrollBoxRenderable | undefined
-  const toggle = () => setActive((previous) => 1 - previous)
-  const buttons = [
-    { label: "Cancel", run: dialog.clear },
-    { label: `Send to ${props.harness}`, run: props.onConfirm },
-  ]
+  const toggle = () => {
+    if (fits()) setActive((previous) => 1 - previous)
+  }
+  const cancel = { label: "Cancel", run: dialog.clear }
+  const send = {
+    label: "Send once",
+    run: () => {
+      if (fits()) props.onConfirm()
+    },
+  }
+  const buttons = () => (fits() ? [cancel, send] : [cancel])
   Keymap.createLayer(() => ({
     mode: "modal",
     commands: [
-      { bind: "return", title: "Activate selected action", group: "Dialog", run: () => buttons[active()]?.run() },
+      { bind: "return", title: "Activate selected action", group: "Dialog", run: () => buttons()[active()]?.run() },
       ...["left", "right", "tab", "shift+tab"].map((bind) => ({
         bind,
         title: "Change selected action",
@@ -346,13 +394,14 @@ function FirstSendReview(props: { value: Review; harness: string; onConfirm: () 
   return (
     <DialogLayout
       header={<DialogHeader title="Review first external message" />}
-      buttons={<DialogButtons buttons={buttons} active={active()} onActive={setActive} />}
+      buttons={<DialogButtons buttons={buttons()} active={active()} onActive={setActive} />}
     >
       <scrollbox height={height()} ref={(value) => (scroll = value)}>
         <text fg={theme.text.muted} wrapMode="char">
           {[
             `Server: ${quote(props.value.server)}`,
             `Project: ${quote(props.value.directory)} (${quote(props.value.projectID)})`,
+            `Harness: ${quote(props.harness)}`,
             `Adapter: ${quote(props.value.adapterID)}`,
             `External ID: ${quote(props.value.externalSessionID)}`,
             `OpenCode session: ${quote(props.value.sessionID)}`,
@@ -363,6 +412,18 @@ function FirstSendReview(props: { value: Review; harness: string; onConfirm: () 
           {props.value.text.split("\n").map(quote).join("\n")}
         </text>
       </scrollbox>
+      <Show
+        when={fits()}
+        fallback={
+          <text fg={theme.text.muted} wrapMode="word">
+            Enlarge the terminal to read the harness policy before sending.
+          </text>
+        }
+      >
+        <text fg={theme.text.base} wrapMode="none">
+          {disclosure().join("\n")}
+        </text>
+      </Show>
     </DialogLayout>
   )
 }

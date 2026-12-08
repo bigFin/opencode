@@ -9,6 +9,13 @@ const endpoint = "/api/experimental/external-session"
 const sessionID = "ses_confirm_fixture"
 const externalSessionID = " Exact/Fixture:007 "
 const projectID = "proj_test"
+const policy = {
+  id: "fixture.read-only",
+  revision: "b".repeat(64),
+  disclosure:
+    "The fixture harness runs tools under its own policy. Some tools run without asking here. OpenCode cancels approval requests.",
+}
+const identity = { id: policy.id, revision: policy.revision }
 const scope = { directory, projectID, workspaceID: null }
 const info = {
   id: sessionID,
@@ -29,11 +36,12 @@ async function fixture(
   direct = false,
   wrapperProject = projectID,
   http?: FetchHandler,
+  width = 115,
 ) {
   const writes: string[] = []
   const destinations: FirstSendDestination[] = []
   const app = await createAppFixture({
-    width: 115,
+    width,
     height: 38,
     reconnectDelay: 50,
     args: direct ? { sessionID } : undefined,
@@ -87,7 +95,7 @@ async function adopt(app: Setup) {
   app.mockInput.pressKey("t", { ctrl: true })
   await visible(app, "Choose a harness")
   app.mockInput.pressEnter()
-  await visible(app, "does not list sessions")
+  await visible(app, "does not list")
   app.mockInput.pressKey("e", { ctrl: true })
   await app.waitForFrame(
     (frame) => frame.includes("Review exact ID") && app.renderer.currentFocusedRenderable instanceof InputRenderable,
@@ -102,7 +110,7 @@ async function adopt(app: Setup) {
 function ready(draft: Draft, extra: Partial<Review> = {}) {
   return {
     status: "ready" as const,
-    review: { ...draft, reviewID: crypto.randomUUID(), expiresAt: Date.now() + 120_000, ...extra },
+    review: { ...draft, reviewID: crypto.randomUUID(), expiresAt: Date.now() + 120_000, policy, ...extra },
   }
 }
 
@@ -122,6 +130,7 @@ test("review freezes the exact multiline text and scoped destination; Cancel and
   const sends: Review[] = []
   const dispatch = Promise.withResolvers<Awaited<ReturnType<ExternalFirstSendCapability["confirm"]>>>()
   await using app = await fixture({
+    policy,
     receipt: async () => ({ status: "not-started" }),
     review: async (draft) => {
       drafts.push(draft)
@@ -163,9 +172,11 @@ test("review freezes the exact multiline text and scoped destination; Cancel and
       '""',
       '"second line "',
       "Cancel",
-      "Send to Fixture CLI",
+      "Send once",
+      "Harness policy:",
     ])
       expect(frame).toContain(label)
+    expect(frame.replace(/\s/g, "")).toContain(policy.disclosure.replace(/\s/g, ""))
     expect(drafts).toEqual([{ ...target, text }])
     app.mockInput.pressEnter() // default is Cancel
     await focused(app)
@@ -181,6 +192,7 @@ test("review freezes the exact multiline text and scoped destination; Cancel and
     await visible(app, "Waiting for the harness")
     expect(sends).toEqual([expect.objectContaining({ ...target, text })])
     expect(Object.isFrozen(sends[0])).toBe(true)
+    expect(Object.isFrozen(sends[0]?.policy)).toBe(true)
     dispatch.resolve({ status: "acknowledged", stopReason: "end_turn" })
     const receipt = await visible(app, "does not certify task success")
     expect(receipt).toContain("end_turn")
@@ -197,6 +209,7 @@ test("a definite busy result requires a fresh review; a lost confirm reply canno
   const called: Review[] = []
   let reads = 0
   await using app = await fixture({
+    policy,
     receipt: async () => {
       reads++
       if (reads === 5) throw new Error("fixture status unavailable")
@@ -253,6 +266,7 @@ test("mismatched and expired reviews cannot confirm, and a disconnect invalidate
   const sends: Review[] = []
   let reviews = 0
   await using app = await fixture({
+    policy,
     receipt: async () => ({ status: "not-started" }),
     review: async (draft) => {
       if (++reviews === 1) return ready(draft, { externalSessionID: "different ID" })
@@ -290,6 +304,7 @@ test("Escape discards a pending review even if the capability later returns it",
   const calls: { draft: Draft; signal: AbortSignal }[] = []
   const sends: Review[] = []
   await using app = await fixture({
+    policy,
     receipt: async () => ({ status: "not-started" }),
     review: async (draft, signal) => {
       calls.push({ draft, signal })
@@ -329,6 +344,7 @@ for (const [receipt, label] of [
 ] as const) {
   test(`receipt ${JSON.stringify(receipt)} never enables the draft`, async () => {
     await using app = await fixture({
+      policy,
       receipt: async () => receipt,
       review: async () => {
         throw new Error("unexpected review")
@@ -347,6 +363,7 @@ for (const [receipt, label] of [
 
 test.each(["disabled", "direct", "wrong-project"])("no injected controls in %s view", async (mode) => {
   const capability: ExternalFirstSendCapability = {
+    policy,
     receipt: async () => {
       throw new Error("unexpected receipt")
     },
@@ -374,6 +391,148 @@ const sendPath = (op: string) => `${endpoint}/first-send-${op}`
 const sendOps = (app: { writes: string[] }) => app.writes.map((route) => route.slice(sendPath("").length))
 const exactTarget = { sessionID, adapterID: "fixture", externalSessionID }
 
+test("SDK rejects old, incomplete, unsafe and changed policies before confirming", async () => {
+  let capabilityPolicy: unknown
+  let reviewPolicy: unknown
+  const methods: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const action = new URL(request.url).pathname.slice(sendPath("").length)
+      methods.push(action)
+      if (action === "capability") return json({ canSend: true, policy: capabilityPolicy })
+      if (action === "review")
+        return json({ reviewID: crypto.randomUUID(), expiresAt: Date.now() + 5000, policy: reviewPolicy })
+      return new Response(null, { status: 400 })
+    },
+  })
+  try {
+    const signal = new AbortController().signal
+    const destination = { ...exactTarget, projectID, directory, server: server.url.href }
+    const load = () => loadExternalFirstSend({ destination, signal, current: () => true })
+    const unsafe = [
+      undefined,
+      identity,
+      { ...policy, id: " leading" },
+      { ...policy, revision: "A".repeat(64) },
+      { ...policy, disclosure: " " },
+      { ...policy, disclosure: "x".repeat(513) },
+      { ...policy, disclosure: "Clean\x1b[2Jtext" },
+      { ...policy, disclosure: "Clean\u202Etext" },
+      { ...policy, disclosure: "Clean\u2028text" },
+      { ...policy, disclosure: "Clean\uFE0Ftext" },
+      { ...policy, disclosure: "Clean\uD800text" },
+    ]
+    for (const value of unsafe) {
+      capabilityPolicy = value
+      expect(await load()).toBeUndefined()
+    }
+    expect(methods).toEqual(unsafe.map(() => "capability"))
+    methods.length = 0
+    capabilityPolicy = policy
+    const capability = await load()
+    if (!capability) throw new Error("expected fixture capability")
+    const variants = [
+      ...unsafe,
+      { ...policy, id: "fixture.other" },
+      { ...policy, revision: "c".repeat(64) },
+      { ...policy, disclosure: `${policy.disclosure} Changed.` },
+    ]
+    for (const value of variants) {
+      reviewPolicy = value
+      await expect(capability.review({ ...destination, text: "fixture draft" }, signal)).rejects.toThrow("unavailable")
+    }
+    expect(methods).toEqual(["capability", ...variants.map(() => "review")])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("narrow SDK review shows the full disclosure beside the actions and fails closed when it cannot fit", async () => {
+  const narrowPolicy = {
+    ...policy,
+    disclosure: `${policy.disclosure} ${"Additional fixture disclosure. ".repeat(10)} Final policy sentence.`,
+  }
+  let reviewPolicy: unknown = { ...narrowPolicy, disclosure: "An unreviewed change." }
+  const confirms: unknown[] = []
+  const target = { ...exactTarget, policy: identity, text: "narrow draft" }
+  const reviewID = crypto.randomUUID()
+  await using app = await fixture(
+    undefined,
+    false,
+    projectID,
+    async (url, request) => {
+      if (url.pathname === "/openapi.json") return json(await openapi())
+      if (url.pathname === sendPath("capability")) return json({ canSend: true, policy: narrowPolicy })
+      if (url.pathname === sendPath("status")) return json({ status: "not-started" })
+      if (url.pathname === sendPath("review"))
+        return json({ reviewID, expiresAt: Date.now() + 5000, policy: reviewPolicy })
+      if (url.pathname === sendPath("confirm")) {
+        confirms.push(await request.json())
+        return json({ status: "acknowledged", stopReason: "end_turn" })
+      }
+    },
+    44,
+  )
+  await adopt(app)
+  await focused(app)
+  await app.mockInput.typeText(target.text)
+  app.mockInput.pressKey("e", { ctrl: true })
+  const rejected = await visible(app, "Could not prepare a review.")
+  expect(rejected).not.toContain("Send once")
+  reviewPolicy = narrowPolicy
+  const frame = await review(app)
+  const compact = (value: string) => value.replace(/\s/g, "")
+  expect(compact(frame)).toContain(compact(`Harness policy: ${narrowPolicy.disclosure} Cancel Send once`))
+  expect(frame).toContain("Cancel")
+  expect(frame).toContain("Send once")
+  app.mockInput.pressEnter()
+  await focused(app)
+  expect(editor(app).plainText).toBe(target.text)
+  expect(confirms).toEqual([])
+
+  await review(app)
+  app.mockInput.pressArrow("right")
+  app.resize(44, 20)
+  const tooSmall = await visible(app, "Enlarge the terminal")
+  expect(tooSmall).not.toContain("Send once")
+  app.resize(44, 38)
+  await visible(app, "Send once")
+  app.mockInput.pressEnter() // Cancel is again the default after a resize hid Send once.
+  await focused(app)
+  expect(confirms).toEqual([])
+  await review(app)
+  send(app)
+  await visible(app, "acknowledged")
+  expect(confirms).toEqual([{ ...target, reviewID }])
+})
+
+test.each(["policy-changed", "policy-unverified"])("SDK refusal %s does not retry or fall back", async (reason) => {
+  await using app = await fixture(undefined, false, projectID, async (url) => {
+    if (url.pathname === "/openapi.json") return json(await openapi())
+    if (url.pathname === sendPath("capability")) return json({ canSend: true, policy })
+    if (url.pathname === sendPath("status")) return json({ status: "not-started" })
+    if (url.pathname === sendPath("review"))
+      return json({ reviewID: crypto.randomUUID(), expiresAt: Date.now() + 5000, policy })
+    if (url.pathname === sendPath("confirm"))
+      return json({ _tag: "ExternalFirstSendRejectedError", reason, message: "not shown" }, { status: 409 })
+  })
+  await adopt(app)
+  await focused(app)
+  await app.mockInput.typeText("fixture draft")
+  await review(app)
+  send(app)
+  const frame = await visible(app, "No prompt was attempted.")
+  expect(frame).toContain(reason === "policy-changed" ? "policy changed" : "policy could not be verified")
+  expect(frame).not.toContain("not shown")
+  expect(frame).not.toContain("Review draft")
+  app.mockInput.pressKey("e", { ctrl: true })
+  app.mockInput.pressKey("F4")
+  app.mockInput.pressEnter()
+  expect(sendOps(app)).toEqual(["capability", "status", "review", "confirm"])
+})
+
 test("selected SDK wire: busy needs status and a new review, lost reply reads status but cannot resend", async () => {
   const text = " exact first \n\nsecond "
   let reviewCount = 0
@@ -382,6 +541,7 @@ test("selected SDK wire: busy needs status and a new review, lost reply reads st
   let targetOK = true
   let exactDraftOK = true
   let tokenOK = true
+  let policyOK = true
   let token = ""
   await using app = await fixture(undefined, false, projectID, async (url, request) => {
     if (url.pathname === "/openapi.json") return json(await openapi())
@@ -395,18 +555,24 @@ test("selected SDK wire: busy needs status and a new review, lost reply reads st
       url.searchParams.get("directory") === directory &&
       Object.entries(exactTarget).every(([key, value]) => body[key] === value)
     if (action === "capability" || action === "status") targetOK &&= keys === "adapterID,externalSessionID,sessionID"
-    if (action === "capability") return json({ canSend: true })
+    if (action === "capability") return json({ canSend: true, policy })
     if (action === "status") return json({ status: lost ? "unknown" : confirmCount ? "not-attempted" : "not-started" })
     if (action === "review") {
       reviewCount++
       exactDraftOK &&= keys === "adapterID,externalSessionID,sessionID,text" && body.text === text
       token = crypto.randomUUID()
-      return json({ reviewID: token, expiresAt: Date.now() + 120_000 })
+      return json({ reviewID: token, expiresAt: Date.now() + 120_000, policy })
     }
     if (action === "confirm") {
       confirmCount++
-      exactDraftOK &&= keys === "adapterID,externalSessionID,reviewID,sessionID,text" && body.text === text
+      exactDraftOK &&= keys === "adapterID,externalSessionID,policy,reviewID,sessionID,text" && body.text === text
       tokenOK &&= body.reviewID === token
+      policyOK &&=
+        Object.keys(body.policy ?? {})
+          .sort()
+          .join(",") === "id,revision" &&
+        body.policy.id === identity.id &&
+        body.policy.revision === identity.revision
       if (confirmCount === 1)
         return json(
           { _tag: "ExternalFirstSendRejectedError", reason: "busy", message: "fixture busy" },
@@ -465,7 +631,7 @@ test("selected SDK wire: busy needs status and a new review, lost reply reads st
     "confirm",
     "status",
   ])
-  expect(targetOK && exactDraftOK && tokenOK).toBe(true)
+  expect(targetOK && exactDraftOK && tokenOK && policyOK).toBe(true)
 })
 
 test.each(["missing-operation", "denied", "malformed", "prior", "scope-mismatch", "direct"])(
@@ -517,8 +683,9 @@ test("first-send SDK rejects redirects and stale or altered confirmations withou
     fetch(request) {
       const path = new URL(request.url).pathname
       methods.push(path.slice(sendPath("").length))
-      if (path === sendPath("capability")) return json({ canSend: true })
-      if (path === sendPath("review")) return json({ reviewID: crypto.randomUUID(), expiresAt: Date.now() + 5000 })
+      if (path === sendPath("capability")) return json({ canSend: true, policy })
+      if (path === sendPath("review"))
+        return json({ reviewID: crypto.randomUUID(), expiresAt: Date.now() + 5000, policy })
       return Response.redirect(new URL(sendPath("confirm"), other.url), 307)
     },
   })
@@ -531,6 +698,11 @@ test("first-send SDK rejects redirects and stale or altered confirmations withou
     const reviewed = await capability.review(draft, signal)
     if (reviewed.status !== "ready") throw new Error("expected a fixture review")
     await expect(capability.confirm({ ...reviewed.review, text: "different" })).rejects.toThrow("unavailable")
+    for (const changed of [{ id: "different" }, { revision: "a".repeat(64) }, { disclosure: "Different text." }]) {
+      await expect(
+        capability.confirm({ ...reviewed.review, policy: { ...reviewed.review.policy, ...changed } }),
+      ).rejects.toThrow("unavailable")
+    }
     current = false
     await expect(capability.confirm(reviewed.review)).rejects.toThrow("unavailable")
     current = true
@@ -550,7 +722,7 @@ test("a delayed SDK approval cannot mount controls after the selected connection
     if (url.pathname === "/openapi.json") return json(await openapi())
     if (url.pathname === sendPath("capability")) {
       await probe.promise
-      return json({ canSend: true })
+      return json({ canSend: true, policy })
     }
     if (url.pathname === sendPath("status")) return json({ status: "not-started" })
     if (reconnecting && url.pathname === `/api/session/${sessionID}`) {
