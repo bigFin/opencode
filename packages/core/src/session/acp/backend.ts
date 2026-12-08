@@ -7,6 +7,7 @@ import { Context, Effect, Layer, Option } from "effect"
 import type { connect } from "#acp-connection"
 import { Flag } from "../../flag.js"
 import { antigravityBackend } from "../../plugin/provider/antigravity/backend.js"
+import { codexBackend } from "./codex.js"
 import { Provider } from "../../provider.js"
 import type { ToolAdapter } from "./tool.js"
 
@@ -20,26 +21,30 @@ type Target = {
   readonly onContextLimit?: (size: number) => Effect.Effect<void>
 }
 
-export interface Descriptor {
+export interface ExistingDescriptor {
   readonly id: string
   readonly name: string
   readonly providerID: Provider.ID
-  readonly command: readonly [string, ...string[]]
   readonly flag?: Flag.Key
-  readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
   // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
   readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
   // Optional non-spawning availability check. Negotiated qualification still happens on open.
   readonly existingAvailable?: () => boolean
   // Separate code-only approval for confirmed text sends, with no unapproved tools or actions.
   readonly firstSend?: true
+  readonly firstSendFlag?: Flag.Key
+}
+
+export interface Descriptor extends ExistingDescriptor {
+  readonly command: readonly [string, ...string[]]
+  readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
   readonly loadTools: () => Promise<ToolAdapter>
   readonly resolve: (available: readonly Model.Info[], model: Model.Ref, directory: string) => Target | undefined
   readonly unavailable?: (model: Model.Ref) => string
 }
 
 export interface Interface {
-  readonly existing: (flags: Flag.Interface) => Effect.Effect<readonly Descriptor[]>
+  readonly existing: (flags: Flag.Interface) => Effect.Effect<readonly ExistingDescriptor[]>
   readonly get: (
     providerID: Provider.ID,
     flags?: Option.Option<Flag.Interface>,
@@ -52,11 +57,12 @@ export interface Interface {
   ) => Effect.Effect<boolean>
 }
 
-export const builtins: readonly Descriptor[] = [antigravityBackend]
+type Registered = Descriptor | (ExistingDescriptor & { readonly restoreOnly: true })
+export const builtins: readonly Registered[] = [antigravityBackend, codexBackend]
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/AcpBackend") {}
 
-export const layer = (backends: readonly Descriptor[] = builtins) => {
+export const layer = (backends: readonly Registered[] = builtins) => {
   const byProvider = new Map(backends.map((backend) => [backend.providerID, backend]))
   if (byProvider.size !== backends.length || new Set(backends.map((backend) => backend.id)).size !== backends.length)
     throw new Error("ACP backend and provider IDs must be unique")
@@ -70,7 +76,7 @@ export const layer = (backends: readonly Descriptor[] = builtins) => {
         modelPackage?: string,
       ) {
         const backend = byProvider.get(providerID)
-        if (!backend || modelPackage) return undefined
+        if (!backend || "restoreOnly" in backend || modelPackage) return undefined
         if (backend.flag && flags && Option.isSome(flags) && !(yield* flags.value.enabled(backend.flag)))
           return undefined
         if (Option.isSome(providers)) {

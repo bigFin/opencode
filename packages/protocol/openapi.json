@@ -20673,6 +20673,12 @@
               "external_session_restore": {
                 "type": "boolean"
               },
+              "codex_acp_restore": {
+                "type": "boolean"
+              },
+              "codex_acp_first_send": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },

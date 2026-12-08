@@ -2916,6 +2916,8 @@ export type ConfigEntry =
           all_flags?: boolean
           antigravity?: boolean
           external_session_restore?: boolean
+          codex_acp_restore?: boolean
+          codex_acp_first_send?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean

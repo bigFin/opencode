@@ -7,7 +7,12 @@ export type Connect = typeof connect
 
 type Resume = { sessionId: string; legacy?: boolean } & (
   | { exact?: undefined }
-  | { exact: true; qualify?: (response: InitializeResponse) => void; requireEcho?: true }
+  | {
+      exact: true
+      qualify?: (response: InitializeResponse) => void
+      requireEcho?: true
+      resumeRejection?: (cause: unknown) => RestoreRejection | undefined
+    }
 )
 
 const CLOSE_TIMEOUT_MS = 2_000
@@ -119,7 +124,9 @@ export async function connect(
       const params = { cwd, sessionId: target.sessionId, mcpServers: [] }
       const restored = await rpc(
         initialized.agentCapabilities?.sessionCapabilities?.resume
-          ? connection.resumeSession(params)
+          ? connection.resumeSession(params).catch((cause) => {
+              throw (target.exact && target.resumeRejection?.(cause)) || cause
+            })
           : initialized.agentCapabilities?.loadSession
             ? connection.loadSession(params)
             : Promise.reject(
