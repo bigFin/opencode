@@ -419,7 +419,13 @@ export type SpaceCursor = string
 
 export type SpaceEpoch = string
 
-export type ExternalSessionAdapter = { id: string; name: string; exactID: true; listing: false }
+export type ExternalSessionAdapter = { id: string; name: string; exactID: true; listing: boolean }
+
+export type ExternalSessionListPage = {
+  adapterID: string
+  sessions: Array<{ externalSessionID: string; title?: string | undefined }>
+  nextCursor?: string | undefined
+}
 
 export type ExternalSessionFirstSendReview = { reviewID: string; expiresAt: number }
 
@@ -2928,6 +2934,7 @@ export type ConfigEntry =
           antigravity?: boolean
           external_session_restore?: boolean
           external_session_first_send?: boolean
+          external_session_list?: boolean
           codex_acp_restore?: boolean
           codex_acp_first_send?: boolean
           todo?: boolean
@@ -3724,6 +3731,26 @@ export type ExternalRestoreUnavailableError = {
 }
 export const isExternalRestoreUnavailableError = (value: unknown): value is ExternalRestoreUnavailableError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalRestoreUnavailableError"
+
+export type ExternalListUnavailableError = {
+  readonly _tag: "ExternalListUnavailableError"
+  readonly reason: "disabled" | "adapter-unavailable" | "location-not-ready"
+  readonly message: string
+}
+export const isExternalListUnavailableError = (value: unknown): value is ExternalListUnavailableError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalListUnavailableError"
+
+export type ExternalListUnsupportedError = { readonly _tag: "ExternalListUnsupportedError"; readonly message: string }
+export const isExternalListUnsupportedError = (value: unknown): value is ExternalListUnsupportedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalListUnsupportedError"
+
+export type ExternalListFailedError = {
+  readonly _tag: "ExternalListFailedError"
+  readonly reason: "peer-failed" | "invalid-page"
+  readonly message: string
+}
+export const isExternalListFailedError = (value: unknown): value is ExternalListFailedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalListFailedError"
 
 export type ExternalRestoreRejectedError = {
   readonly _tag: "ExternalRestoreRejectedError"
@@ -5398,6 +5425,15 @@ export type ExperimentalExternalSessionCatalogOutput = {
   location: ExternalSessionScope
   data: { adapters: Array<ExternalSessionAdapter> }
 }
+
+export type ExperimentalExternalSessionListInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly cursor?: string | undefined
+}
+
+export type ExperimentalExternalSessionListOutput = { location: ExternalSessionScope; data: ExternalSessionListPage }
 
 export type ExperimentalExternalSessionOpenInput = {
   readonly directory: string

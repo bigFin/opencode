@@ -2875,13 +2875,31 @@ export type ExperimentalExternalSessionCatalogOutput = {
       readonly id: string
       readonly name: string
       readonly exactID: true
-      readonly listing: false
+      readonly listing: boolean
     }>
   }
 }
 export type ExperimentalExternalSessionCatalogOperation<E = never> = (
   input: ExperimentalExternalSessionCatalogInput,
 ) => Effect.Effect<ExperimentalExternalSessionCatalogOutput, E>
+
+export type ExperimentalExternalSessionListInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly cursor?: string | undefined
+}
+export type ExperimentalExternalSessionListOutput = {
+  readonly location: { readonly directory: AbsolutePath; readonly workspaceID: null; readonly projectID: Project.ID }
+  readonly data: {
+    readonly adapterID: string
+    readonly sessions: ReadonlyArray<{ readonly externalSessionID: string; readonly title?: string | undefined }>
+    readonly nextCursor?: string | undefined
+  }
+}
+export type ExperimentalExternalSessionListOperation<E = never> = (
+  input: ExperimentalExternalSessionListInput,
+) => Effect.Effect<ExperimentalExternalSessionListOutput, E>
 
 export type ExperimentalExternalSessionOpenInput = {
   readonly directory: string
@@ -3045,6 +3063,7 @@ export interface ExperimentalApi<E = never> {
   }
   readonly externalSession: {
     readonly catalog: ExperimentalExternalSessionCatalogOperation<E>
+    readonly list: ExperimentalExternalSessionListOperation<E>
     readonly open: ExperimentalExternalSessionOpenOperation<E>
     readonly firstSendCapability: ExperimentalExternalSessionFirstSendCapabilityOperation<E>
     readonly firstSendReview: ExperimentalExternalSessionFirstSendReviewOperation<E>

@@ -335,6 +335,8 @@ import type {
   ExperimentalSpaceResetOutput,
   ExperimentalExternalSessionCatalogInput,
   ExperimentalExternalSessionCatalogOutput,
+  ExperimentalExternalSessionListInput,
+  ExperimentalExternalSessionListOutput,
   ExperimentalExternalSessionOpenInput,
   ExperimentalExternalSessionOpenOutput,
   ExperimentalExternalSessionFirstSendCapabilityInput,
@@ -2220,6 +2222,19 @@ export function make(options: ClientOptions) {
               query: { directory: input["directory"], workspaceID: input["workspaceID"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        list: (input: ExperimentalExternalSessionListInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionListOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/list`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: { adapterID: input["adapterID"], cursor: input["cursor"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409, 502],
               empty: false,
             },
             requestOptions,

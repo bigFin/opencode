@@ -4,6 +4,7 @@ import { Writable } from "node:stream"
 import { RestoreRejection } from "./restore-rejection.js"
 
 export type Connect = typeof connect
+export type ListAcpSessions = typeof listAcpSessions
 
 type Resume = { sessionId: string; legacy?: boolean } & (
   | { exact?: undefined }
@@ -17,12 +18,11 @@ type Resume = { sessionId: string; legacy?: boolean } & (
 
 const CLOSE_TIMEOUT_MS = 2_000
 
-export async function connect(
+async function start(
   command: readonly [string, ...string[]],
   cwd: string,
-  client: Client,
   signal: AbortSignal,
-  resume?: Resume,
+  maxMessageBytes: number,
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   signal.throwIfAborted()
@@ -92,8 +92,92 @@ export async function connect(
     },
   })
   const stream = ndJsonStream(Writable.toWeb(child.stdin), stdout, {
-    maxMessageBytes: 16 * 1024 * 1024,
+    maxMessageBytes,
   })
+  const rpc = <T>(request: Promise<T>) => Promise.race([exited.promise, request])
+  signal.addEventListener("abort", stop, { once: true })
+  return { stream, ClientSideConnection, rpc, close, reaped, detach: () => signal.removeEventListener("abort", stop) }
+}
+
+export type ListCommand = {
+  readonly command: readonly [string, ...string[]]
+  readonly qualified: (response: InitializeResponse) => boolean
+  readonly ignoredNotifications?: readonly string[]
+}
+
+// This path cannot open a session: it exposes no general ACP peer and only
+// sends initialize and one list request. Known passive notifications are
+// discarded; a request never reaches the ACP client's callback handlers.
+export async function listAcpSessions(
+  listing: ListCommand,
+  cwd: string,
+  cursor: string | undefined,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const { stream, ClientSideConnection, rpc, close, detach } = await start(listing.command, cwd, signal, 256 * 1024)
+  try {
+    const ignored = new Set(listing.ignoredNotifications)
+    const connection = new ClientSideConnection(
+      () => ({
+        sessionUpdate: async () => {
+          throw new Error("Unexpected ACP list update")
+        },
+        requestPermission: async () => {
+          throw new Error("Unexpected ACP list permission request")
+        },
+      }),
+      {
+        ...stream,
+        readable: stream.readable.pipeThrough(
+          new TransformStream({
+            transform(message, controller) {
+              if ("method" in message) {
+                if (!("id" in message) && ignored.delete(message.method)) return
+                throw new Error("Unexpected ACP callback during list")
+              }
+              controller.enqueue(message)
+            },
+          }),
+        ),
+      },
+    )
+    const request = <T>(pending: Promise<T>) =>
+      rpc(
+        Promise.race([
+          pending,
+          connection.closed.then(() => {
+            throw new Error("ACP list connection closed")
+          }),
+        ]),
+      )
+    const initialized = await request(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
+    if (
+      initialized.protocolVersion !== 1 ||
+      !initialized.agentCapabilities?.sessionCapabilities?.list ||
+      !listing.qualified(initialized)
+    )
+      throw new RestoreRejection("unsupported", "ACP agent does not qualify for listing")
+    signal.throwIfAborted()
+    return await request(connection.listSessions({ cwd, cursor }))
+  } finally {
+    await close()
+    detach()
+  }
+}
+
+export async function connect(
+  command: readonly [string, ...string[]],
+  cwd: string,
+  client: Client,
+  signal: AbortSignal,
+  resume?: Resume,
+) {
+  const { stream, ClientSideConnection, rpc, close, reaped, detach } = await start(
+    command,
+    cwd,
+    signal,
+    16 * 1024 * 1024,
+  )
   let promptWritten: (() => void) | undefined
   // The prompt frame's write is what tells a turn that setup notifications can no longer be told
   // apart from its own, so this marker must not depend on the opt-in trace.
@@ -113,9 +197,6 @@ export async function connect(
       },
     }),
   })
-  const rpc = <T>(request: Promise<T>) => Promise.race([exited.promise, request])
-  const interrupt = () => stop()
-  signal.addEventListener("abort", interrupt, { once: true })
   try {
     const initialized = await rpc(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
     if (initialized.protocolVersion !== 1) throw new Error("ACP agent does not support ACP protocol version 1")
@@ -178,6 +259,6 @@ export async function connect(
     const detail = cause instanceof Error ? cause.message : String(cause)
     throw new Error(`ACP setup failed: ${detail}`, { cause })
   } finally {
-    signal.removeEventListener("abort", interrupt)
+    detach()
   }
 }

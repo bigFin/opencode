@@ -5,6 +5,7 @@ import type { Client } from "@agentclientprotocol/sdk"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option } from "effect"
 import type { connect } from "#acp-connection"
+import type { ListCommand } from "./connection.js"
 import { Flag } from "../../flag.js"
 import { antigravityBackend } from "../../plugin/provider/antigravity/backend.js"
 import { codexBackend } from "./codex.js"
@@ -30,6 +31,8 @@ export interface ExistingDescriptor {
   readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
   // Optional non-spawning availability check. Negotiated qualification still happens on open.
   readonly existingAvailable?: () => boolean
+  // Code-only approval for exactly initialize + list, independent of restore/send.
+  readonly listing?: (cwd: string) => ListCommand | undefined
   // Separate code-only approval for confirmed text sends, with no unapproved tools or actions.
   readonly firstSend?: true
   readonly firstSendFlag?: Flag.Key

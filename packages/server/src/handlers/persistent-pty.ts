@@ -55,6 +55,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
 
     return handlers
       .handle("externalSession.catalog", (ctx) => externalSession.catalog(ctx.query, ctx.request))
+      .handleRaw("externalSession.list", (ctx) => externalSession.list(ctx.query, ctx.request))
       .handle("externalSession.open", (ctx) => externalSession.open(ctx.query, ctx.payload, ctx.request))
       .handle("externalSession.firstSendCapability", (ctx) =>
         externalSession.firstSendCapability(ctx.query, ctx.payload, ctx.request),

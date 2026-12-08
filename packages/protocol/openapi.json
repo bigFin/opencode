@@ -16337,6 +16337,141 @@
         "summary": "Get external session restore adapters"
       }
     },
+    "/api/experimental/external-session/list": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.list",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/ExternalSession.Scope"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExternalSession.ListPage"
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalListUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalListUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalListUnsupportedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalListUnsupportedErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ExternalListFailedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalListFailedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Reads one metadata page in the already-open local Location. Does not restore or send. Keep exact-ID entry available.",
+        "summary": "List external sessions for the selected adapter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.ListInput"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/external-session/open": {
       "post": {
         "tags": ["experimental"],
@@ -21143,6 +21278,9 @@
               "external_session_first_send": {
                 "type": "boolean"
               },
+              "external_session_list": {
+                "type": "boolean"
+              },
               "codex_acp_restore": {
                 "type": "boolean"
               },
@@ -22223,6 +22361,56 @@
         "required": ["_tag", "message"],
         "additionalProperties": false
       },
+      "ExternalListFailedErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalListFailedError"]
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["peer-failed", "invalid-page"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "reason", "message"],
+        "additionalProperties": false
+      },
+      "ExternalListUnavailableErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalListUnavailableError"]
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["disabled", "adapter-unavailable", "location-not-ready"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "reason", "message"],
+        "additionalProperties": false
+      },
+      "ExternalListUnsupportedErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ExternalListUnsupportedError"]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
+        "additionalProperties": false
+      },
       "ExternalRestoreRejectedErrorEncoded": {
         "type": "object",
         "properties": {
@@ -22287,8 +22475,7 @@
             "enum": [true]
           },
           "listing": {
-            "type": "boolean",
-            "enum": [false]
+            "type": "boolean"
           }
         },
         "required": ["id", "name", "exactID", "listing"],
@@ -22470,6 +22657,81 @@
             "additionalProperties": false
           }
         ]
+      },
+      "ExternalSession.ListInput": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["adapterID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.ListPage": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "externalSessionID": {
+                  "type": "string",
+                  "pattern": "\\S",
+                  "maxLength": 4096
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["externalSessionID"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["adapterID", "sessions"],
+        "additionalProperties": false
       },
       "ExternalSession.Open": {
         "type": "object",

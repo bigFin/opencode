@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { InitializeResponse } from "@agentclientprotocol/sdk"
 import { accessSync, constants, statSync } from "node:fs"
 import path from "node:path"
 import { connect } from "#acp-connection"
@@ -27,6 +28,8 @@ function launcher() {
 }
 
 const id = Provider.ID.make("codex-acp")
+const qualifiedAdapter = (info: InitializeResponse["agentInfo"]) =>
+  info?.name === "@agentclientprotocol/codex-acp" && info.version === "2.13.0"
 
 export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnly: true } = {
   id,
@@ -38,6 +41,16 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
   // the restored Codex profile's own automatic tool execution policy.
   firstSendFlag: "codex_acp_first_send",
   existingAvailable: () => launcher() !== undefined,
+  listing(cwd) {
+    if (cwd.trim() !== cwd) return // The pinned adapter trims its cwd filter.
+    const executable = launcher()
+    if (!executable) return
+    return {
+      command: [executable],
+      qualified: ({ agentInfo }) => qualifiedAdapter(agentInfo),
+      ignoredNotifications: ["_auth/status_update", "auth/status_update"],
+    }
+  },
   async connectExisting(cwd, client, signal, sessionId) {
     if (typeof sessionId !== "string" || !sessionId.trim() || !sessionId.isWellFormed())
       throw new RestoreRejection("refused", "Expected an exact Codex session ID")
@@ -47,11 +60,7 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
       sessionId,
       exact: true,
       qualify: ({ agentInfo, agentCapabilities }) => {
-        if (
-          agentInfo?.name !== "@agentclientprotocol/codex-acp" ||
-          agentInfo.version !== "2.13.0" ||
-          !agentCapabilities?.sessionCapabilities?.resume
-        )
+        if (!qualifiedAdapter(agentInfo) || !agentCapabilities?.sessionCapabilities?.resume)
           throw new RestoreRejection("unsupported", "Codex ACP requires qualified exact resume support")
       },
       resumeRejection: (cause) => {

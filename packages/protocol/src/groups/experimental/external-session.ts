@@ -23,7 +23,7 @@ const Adapter = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   exactID: Schema.Literal(true),
-  listing: Schema.Literal(false),
+  listing: Schema.Boolean,
 }).annotate({ identifier: "ExternalSession.Adapter" })
 
 const Binding = Schema.Struct({
@@ -38,6 +38,43 @@ const Open = Schema.Struct({
   adapterID: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(256)),
   externalSessionID: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(4096)),
 }).annotate({ identifier: "ExternalSession.Open" })
+
+export const ExternalListCursor = Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(4096))
+export const ExternalListMaxRows = 50
+export const ExternalListTitle = Schema.String.check(Schema.isMaxLength(512))
+export const ExternalListInput = Schema.Struct({
+  adapterID: Open.fields.adapterID,
+  cursor: Schema.optional(ExternalListCursor),
+}).annotate({ identifier: "ExternalSession.ListInput" })
+
+const ListPage = Schema.Struct({
+  adapterID: Open.fields.adapterID,
+  sessions: Schema.Array(
+    Schema.Struct({
+      externalSessionID: Open.fields.externalSessionID,
+      title: Schema.optional(ExternalListTitle),
+    }),
+  ).check(Schema.isMaxLength(ExternalListMaxRows)),
+  nextCursor: Schema.optional(ExternalListCursor),
+}).annotate({ identifier: "ExternalSession.ListPage" })
+
+export class ExternalListUnavailableError extends Schema.TaggedError<ExternalListUnavailableError>()(
+  "ExternalListUnavailableError",
+  { reason: Schema.Literals(["disabled", "adapter-unavailable", "location-not-ready"]), message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+export class ExternalListUnsupportedError extends Schema.TaggedError<ExternalListUnsupportedError>()(
+  "ExternalListUnsupportedError",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+export class ExternalListFailedError extends Schema.TaggedError<ExternalListFailedError>()(
+  "ExternalListFailedError",
+  { reason: Schema.Literals(["peer-failed", "invalid-page"]), message: Schema.String },
+  { httpApiStatus: 502 },
+) {}
 
 const destination = { ...Open.fields, sessionID: Session.ID }
 const text = Schema.String.check(Schema.isMaxLength(32 * 1024))
@@ -156,6 +193,20 @@ export const ExternalSessionEndpoints = [
         "catalog",
         "Get external session restore adapters",
         "Lists qualified adapters without opening an agent.",
+      ),
+    ),
+  HttpApiEndpoint.post("externalSession.list", "/api/experimental/external-session/list", {
+    query: Query,
+    payload: ExternalListInput,
+    success: Schema.Struct({ location: Scope, data: ListPage }),
+    error: [...errors, ExternalListUnavailableError, ExternalListUnsupportedError, ExternalListFailedError],
+  })
+    .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" })
+    .annotateMerge(
+      annotations(
+        "list",
+        "List external sessions for the selected adapter",
+        "Reads one metadata page in the already-open local Location. Does not restore or send. Keep exact-ID entry available.",
       ),
     ),
   HttpApiEndpoint.post("externalSession.open", "/api/experimental/external-session/open", {

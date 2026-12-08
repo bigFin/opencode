@@ -6,6 +6,7 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
+import { listAcpSessions } from "@opencode/core/session/acp/list-existing"
 import { FirstSendError, makeFirstSend } from "@opencode/core/session/acp/first-send"
 import { openExisting } from "@opencode/core/session/acp/open-existing"
 import { RestoreRejection } from "@opencode/core/session/acp/restore-rejection"
@@ -13,18 +14,45 @@ import { ForbiddenError, InvalidRequestError } from "@opencode/protocol/errors"
 import {
   ExternalFirstSendRejectedError,
   ExternalFirstSendUnavailableError,
+  ExternalListCursor,
+  ExternalListFailedError,
+  ExternalListInput,
+  ExternalListMaxRows,
+  ExternalListTitle,
+  ExternalListUnavailableError,
+  ExternalListUnsupportedError,
   ExternalRestoreRejectedError,
   ExternalRestoreUnavailableError,
   ExternalRestoreUnknownError,
 } from "@opencode/protocol/groups/experimental/external-session"
 import type { Workspace } from "@opencode/schema/workspace"
-import { Effect } from "effect"
+import { ByteSize, Effect, Option, Schema } from "effect"
 import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http"
 import path from "node:path"
 import { CorsConfig } from "../../cors"
 import { locationErrors } from "../../location"
 
 type Query = { readonly directory: string; readonly workspaceID?: Workspace.ID }
+
+const page = Schema.Struct({
+  sessions: Schema.Array(
+    Schema.Struct({
+      sessionId: ExternalListCursor,
+      cwd: Schema.String,
+      title: Schema.optional(Schema.NullOr(ExternalListTitle)),
+    }),
+  ).check(Schema.isMaxLength(ExternalListMaxRows)),
+  nextCursor: Schema.optional(Schema.NullOr(ExternalListCursor)),
+})
+const decodePage = Schema.decodeUnknownEffect(page)
+const bounded = (value: string, bytes: number) => value.isWellFormed() && Buffer.byteLength(value) <= bytes
+const invalidPage = () =>
+  new ExternalListFailedError({
+    reason: "invalid-page",
+    message: "The adapter did not return a valid page for this directory.",
+  })
+const decodeListInput = Schema.decodeUnknownEffect(ExternalListInput)
+const invalidListInput = () => new InvalidRequestError({ message: "Invalid external session list payload." })
 
 const refusal = {
   missing: "The harness did not find that external session.",
@@ -56,7 +84,7 @@ export const makeExternalSession = Effect.gen(function* () {
   const database = yield* Database.Service
   const firstSend = yield* makeFirstSend
 
-  const scoped = <A, E, R>(query: Query, request: HttpServerRequest.HttpServerRequest, use: Effect.Effect<A, E, R>) =>
+  const scope = (query: Query, request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {
       const origin = request.headers.origin
       if (origin !== undefined) {
@@ -86,17 +114,25 @@ export const makeExternalSession = Effect.gen(function* () {
           reason: "unsupported-location",
           message: "External restore is available only in local project directories.",
         })
-      const ref = LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(query.directory) }))
-      return yield* Effect.gen(function* () {
-        const actual = yield* Location.Service
-        if (actual.directory !== ref.directory || actual.workspaceID !== ref.workspaceID)
-          return yield* new ExternalRestoreUnavailableError({
-            reason: "unsupported-location",
-            message: "The server did not resolve the requested restore location.",
-          })
-        return yield* use
-      }).pipe(Effect.provide(locations.get(ref)), locationErrors, Effect.scoped)
+      return LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(query.directory) }))
     })
+
+  const atScope = <A, E, R>(ref: Location.Ref, use: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const actual = yield* Location.Service
+      if (actual.directory !== ref.directory || actual.workspaceID !== ref.workspaceID)
+        return yield* new ExternalRestoreUnavailableError({
+          reason: "unsupported-location",
+          message: "The server did not resolve the requested restore location.",
+        })
+      return yield* use
+    })
+
+  const scoped = <A, E, R>(query: Query, request: HttpServerRequest.HttpServerRequest, use: Effect.Effect<A, E, R>) =>
+    scope(query, request).pipe(
+      Effect.flatMap((ref) => atScope(ref, use).pipe(Effect.provide(locations.get(ref)), locationErrors)),
+      Effect.scoped,
+    )
 
   const configured = Effect.gen(function* () {
     const placement = yield* Location.Service
@@ -119,15 +155,21 @@ export const makeExternalSession = Effect.gen(function* () {
     return { enabled, location, adapters }
   })
 
+  const listEnabled = Effect.gen(function* () {
+    const flags = yield* Flag.Service
+    return yield* flags.enabled("external_session_list")
+  })
+
+  const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
+    Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "no-store")),
+  )
   const send = <A, E, R>(
     query: Query,
     request: HttpServerRequest.HttpServerRequest,
     operation: Effect.Effect<A, E, R>,
   ) =>
     Effect.gen(function* () {
-      yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-        Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "no-store")),
-      )
+      yield* noStore
       return yield* scoped(query, request, operation)
     })
 
@@ -176,18 +218,99 @@ export const makeExternalSession = Effect.gen(function* () {
         query,
         request,
         configured.pipe(
-          Effect.map((result) => ({
-            location: result.location,
-            data: {
-              adapters: result.adapters.map((backend) => ({
-                id: backend.id,
-                name: backend.name,
-                exactID: true as const,
-                listing: false as const,
-              })),
-            },
-          })),
+          Effect.flatMap((result) =>
+            Effect.map(listEnabled, (enabled) => ({
+              location: result.location,
+              data: {
+                adapters: result.adapters.map((backend) => ({
+                  id: backend.id,
+                  name: backend.name,
+                  exactID: true as const,
+                  listing: enabled && backend.listing?.(result.location.directory) !== undefined,
+                })),
+              },
+            })),
+          ),
         ),
+      ),
+    list: (query: Query, request: HttpServerRequest.HttpServerRequest) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* noStore
+          const ref = yield* scope(query, request)
+          if (request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
+            return yield* invalidListInput()
+          const { adapterID, cursor } = yield* request.json.pipe(
+            Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(32)),
+            Effect.flatMap((input) => decodeListInput(input, { onExcessProperty: "error" })),
+            Effect.mapError(invalidListInput),
+          )
+          if (!bounded(adapterID, 256) || (cursor !== undefined && !bounded(cursor, 4096)))
+            return yield* invalidListInput()
+          // A refresh must never boot a Location or run unrelated plugin discovery.
+          const cached = yield* locations.contextEffectOption(ref).pipe(locationErrors)
+          if (Option.isNone(cached))
+            return yield* new ExternalListUnavailableError({
+              reason: "location-not-ready",
+              message: "Open the restore catalog for this local directory before listing.",
+            })
+          return yield* atScope(
+            ref,
+            Effect.gen(function* () {
+              const { enabled, adapters, location } = yield* configured
+              if (!enabled || !(yield* listEnabled))
+                return yield* new ExternalListUnavailableError({
+                  reason: "disabled",
+                  message: "External session listing is disabled for this project.",
+                })
+              const listing = adapters.find((adapter) => adapter.id === adapterID)?.listing?.(location.directory)
+              if (!listing)
+                return yield* new ExternalListUnavailableError({
+                  reason: "adapter-unavailable",
+                  message: "This adapter does not offer listing. Use exact-ID restore if available.",
+                })
+              const response = yield* Effect.tryPromise({
+                try: (signal) =>
+                  listAcpSessions(
+                    listing,
+                    location.directory,
+                    cursor,
+                    AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+                  ),
+                catch: (cause) =>
+                  cause instanceof RestoreRejection && cause.reason === "unsupported"
+                    ? new ExternalListUnsupportedError({ message: "The running adapter is not qualified for listing." })
+                    : new ExternalListFailedError({
+                        reason: "peer-failed",
+                        message: "The adapter did not complete the list request.",
+                      }),
+              })
+              const result = yield* decodePage(response).pipe(Effect.mapError(invalidPage))
+              const seen = new Set<string>()
+              const sessions = []
+              for (const row of result.sessions) {
+                if (
+                  row.cwd !== location.directory ||
+                  seen.has(row.sessionId) ||
+                  !bounded(row.sessionId, 4096) ||
+                  (row.title != null && (!bounded(row.title, 512) || /\p{Cc}/u.test(row.title)))
+                )
+                  return yield* invalidPage()
+                seen.add(row.sessionId)
+                sessions.push({ externalSessionID: row.sessionId, ...(row.title == null ? {} : { title: row.title }) })
+              }
+              const nextCursor = result.nextCursor ?? undefined
+              if (nextCursor !== undefined && (!bounded(nextCursor, 4096) || nextCursor === cursor))
+                return yield* invalidPage()
+              const output = {
+                location,
+                data: { adapterID, sessions, ...(nextCursor === undefined ? {} : { nextCursor }) },
+              }
+              if (Buffer.byteLength(JSON.stringify(output)) > 256 * 1024) return yield* invalidPage()
+              return output
+            }),
+          ).pipe(Effect.provide(cached.value))
+        }),
       ),
     open: (
       query: Query,
