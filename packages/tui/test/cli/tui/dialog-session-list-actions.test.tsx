@@ -305,8 +305,9 @@ test("tabs are keyboard-accessible, lazy and separate native scope and actions f
   app.mockInput.pressEnter()
   const external = await app.waitForFrame((frame) => frame.includes("2026-12-07"))
   expect(external.match(/Same title/g)).toHaveLength(2)
-  expect(external).toContain("sion-A")
-  expect(external).toContain("sion-B")
+  const rows = external.split("\n").filter((line) => line.includes("Same title"))
+  expect(rows[0]).toContain("…#1")
+  expect(rows[1]).toContain("…#2")
   expect(listed).toEqual([{ ...scope, harnessID: "fixture", cursor: undefined }])
   app.mockInput.pressKey("r", { ctrl: true })
   app.mockInput.pressKey("d", { ctrl: true })
@@ -618,12 +619,18 @@ test("SDK catalog without eligible adapters keeps the staged external tab hidden
   expect(setup.app.captureCharFrame()).not.toContain("Choose a harness")
 })
 
-test("SDK listing is lazy; refresh and exact pagination do not open, same-title rows stay distinct", async () => {
+test.each([100, 44])("SDK listing distinguishes colliding same-title IDs across pages at width %i", async (width) => {
   const traffic: { path: string; body: unknown }[] = []
   let pages = 0
-  const first = { externalSessionID: "fixture-A", title: "Same title" }
-  const second = { externalSessionID: sdkExactID, title: "Same title" }
+  // Both IDs previously rendered as "  acp-se…D123  ".
+  const first = { externalSessionID: "  acp-sess+A/hidden-END123  ", title: "Same title" }
+  const second = { externalSessionID: "  acp-sess+B/hidden-END123  ", title: "Same title" }
   const cursor = "  Opaque/Case#+  "
+  const unwrapped = (frame: string) =>
+    frame
+      .split("\n")
+      .map((line) => line.trim())
+      .join("")
   await using setup = await renderSessionList(
     [],
     async (url, request) => {
@@ -631,7 +638,10 @@ test("SDK listing is lazy; refresh and exact pagination do not open, same-title 
       expect(url.searchParams.get("directory")).toBe(directory)
       traffic.push({ path: url.pathname, body: request.method === "POST" ? await request.json() : undefined })
       if (url.pathname === sdkCatalogPath) return sdkCatalog("SDK Listing CLI", sdkScope, true)
-      if (url.pathname === sdkOpenPath) return json(sdkBinding("ses_listed_wrapper"))
+      if (url.pathname === sdkOpenPath) {
+        const binding = sdkBinding("ses_listed_wrapper")
+        return json({ ...binding, data: { ...binding.data, externalSessionID: second.externalSessionID } })
+      }
       if (url.pathname === sdkListPath) {
         pages++
         if (pages <= 2) return sdkPage([first], cursor)
@@ -639,7 +649,7 @@ test("SDK listing is lazy; refresh and exact pagination do not open, same-title 
         return sdkPage([second], cursor)
       }
     },
-    { externalCatalog: true },
+    { externalCatalog: true, width },
   )
   const app = setup.app
   await app.waitForFrame((frame) => frame.includes("External harnesses"))
@@ -653,14 +663,27 @@ test("SDK listing is lazy; refresh and exact pagination do not open, same-title 
   await app.waitForFrame((frame) => frame.includes("Same title") && !frame.includes("Loading sessions"))
   app.mockInput.pressKey("o", { ctrl: true })
   const frame = await app.waitForFrame((frame) => frame.match(/Same title/g)?.length === 2)
-  expect(frame).toContain("fixture-A")
+  const rows = frame.split("\n").filter((line) => line.includes("Same title"))
+  expect(rows[0]).toContain("acp-sess+A…")
+  expect(rows[1]).toContain("acp-sess+B…")
+  expect(frame).toContain("This project:")
   app.mockInput.pressKey("o", { ctrl: true })
   await app.waitFor(() => pages === 4)
   await app.waitForFrame((frame) => !frame.includes("load more"))
   app.mockInput.pressKey("o", { ctrl: true })
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("External ID:") && frame.includes("acp-sess+A/hidden"))
+  app.mockInput.pressKey("b", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable && app.captureCharFrame().includes("Same title"),
+  )
   app.mockInput.pressArrow("down")
   app.mockInput.pressEnter()
-  await app.waitForFrame((frame) => frame.includes("Open existing session") && frame.includes(sdkExactID.trim()))
+  const review = await app.waitForFrame(
+    (frame) => frame.includes("External ID:") && frame.includes("acp-sess+B/hidden"),
+  )
+  expect(unwrapped(review)).toContain(second.externalSessionID.trim())
   expect(traffic.map((r) => r.path)).toEqual([
     sdkCatalogPath,
     sdkListPath,
@@ -670,13 +693,13 @@ test("SDK listing is lazy; refresh and exact pagination do not open, same-title 
     sdkListPath,
   ])
   app.mockInput.pressEnter()
-  await app.waitForFrame((frame) => frame.includes("ses_listed_wrapper"))
+  await app.waitForFrame((frame) => unwrapped(frame).includes("ses_listed_wrapper"))
   expect(traffic.filter((r) => r.path !== sdkCatalogPath)).toEqual([
     { path: sdkListPath, body: { adapterID: "sdk-fixture" } },
     { path: sdkListPath, body: { adapterID: "sdk-fixture" } },
     { path: sdkListPath, body: { adapterID: "sdk-fixture", cursor } },
     { path: sdkListPath, body: { adapterID: "sdk-fixture", cursor: "another" } },
-    { path: sdkOpenPath, body: { adapterID: "sdk-fixture", externalSessionID: sdkExactID } },
+    { path: sdkOpenPath, body: { adapterID: "sdk-fixture", externalSessionID: second.externalSessionID } },
   ])
 })
 

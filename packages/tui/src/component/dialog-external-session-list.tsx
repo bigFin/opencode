@@ -3,6 +3,7 @@ import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { DIALOG_LIST_INSET, DialogHeader, DialogLayout } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
+import { Locale } from "../util/locale"
 
 type Scope = { server: string; project: string }
 type Harness = { id: string; label: string; canList: boolean }
@@ -168,18 +169,15 @@ function DialogHarnessSessions(props: {
     }
   }
 
-  const options = createMemo(() =>
-    sessions().map((session) => ({
+  const options = createMemo(() => {
+    const rows = sessions()
+    const labels = shortIDs(rows)
+    return rows.map((session, index) => ({
       title: displayText(session.title || "Untitled session"),
-      footer: [
-        displayText(session.id.length > 15 ? `${session.id.slice(0, 8)}…${session.id.slice(-6)}` : session.id),
-        session.updated,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      footer: [labels[index], session.updated].filter(Boolean).join(" · "),
       value: session.id,
-    })),
-  )
+    }))
+  })
   const listStatus = () => {
     if (listing()) return "Loading sessions…"
     if (listError()) return "Could not list sessions. Refresh or enter an exact ID."
@@ -323,10 +321,41 @@ function DialogHarnessSessions(props: {
   )
 }
 
+function shortIDs(rows: Session[]) {
+  // Compare the rendered prefixes across all loaded rows, not just the latest
+  // page or search results. Reserve the ellipsis for generated labels.
+  const ids = rows.map((row) =>
+    displayText(row.id)
+      .trim()
+      .normalize("NFC")
+      .replace(/[…\p{Default_Ignorable_Code_Point}]/gu, escapeCharacter),
+  )
+  const labels = ids.map((id) => Locale.truncateWidth(id, 9))
+  for (let width = 9; ; width++) {
+    const seen = new Set<string>()
+    const collisions = new Set<string>()
+    for (const label of labels) {
+      if (seen.has(label)) collisions.add(label)
+      seen.add(label)
+    }
+    if (!collisions.size) return labels
+    // Keep the distinguishing part visible even if opaque IDs share a very
+    // long prefix. These row numbers are display-only, never selection keys.
+    if (width === 15) return labels.map((label, index) => (collisions.has(label) ? `…#${index + 1}` : label))
+    for (let index = 0; index < labels.length; index++) {
+      if (collisions.has(labels[index])) labels[index] = Locale.truncateWidth(ids[index], width + 1)
+    }
+  }
+}
+
 // The exact ID remains untouched in the request; only the terminal rendering
 // escapes control characters and bidi overrides.
 function displayText(value: string) {
-  return value.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+  return value.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, escapeCharacter)
+}
+
+function escapeCharacter(char: string) {
+  return `\\u{${char.codePointAt(0)!.toString(16)}}`
 }
 
 const openErrors = {
