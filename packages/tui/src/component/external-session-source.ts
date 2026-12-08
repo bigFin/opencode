@@ -11,6 +11,7 @@ import {
 import { Session } from "@opencode/schema/session"
 import { Schema } from "effect"
 import path from "node:path"
+import { isRecord } from "../util/record"
 import type { ExternalOpenFailure, ExternalSessionSource } from "./dialog-external-session-list"
 
 export type ExternalSessionContext = {
@@ -47,8 +48,9 @@ export async function loadExternalSessionCatalog(
 
   const sdk = context.api.experimental.externalSession
   const scope = { server: context.server, project: context.directory }
+  const catalogSignal = signal
   const selected = (signal: AbortSignal) => {
-    if (signal.aborted) return false
+    if (signal.aborted || catalogSignal.aborted) return false
     const next = current()
     return (
       next?.api === context.api &&
@@ -58,32 +60,59 @@ export async function loadExternalSessionCatalog(
       next.workspaceID === context.workspaceID
     )
   }
+  const adaptersFor = async (signal: AbortSignal) => {
+    const response = await sdk.catalog({ directory: context.directory }, { signal })
+    if (!selected(signal) || !matchingScope(response?.location, context)) return
+    return catalogAdapters(response.data?.adapters)
+  }
 
   try {
-    const response = await sdk.catalog({ directory: context.directory }, { signal })
+    const adapters = await adaptersFor(signal)
     if (!selected(signal)) return { type: "stale" }
-    if (!matchingScope(response?.location, context)) return { type: "invalid-catalog" }
-    const adapters = response.data?.adapters
-    if (
-      !Array.isArray(adapters) ||
-      !adapters.every(
-        (adapter) =>
-          nonblank(adapter?.id) &&
-          adapter.id.length <= 256 &&
-          nonblank(adapter.name) &&
-          adapter.exactID === true &&
-          adapter.listing === false,
-      ) ||
-      new Set(adapters.map((adapter) => adapter.id)).size !== adapters.length
-    )
-      return { type: "invalid-catalog" }
+    if (!adapters) return { type: "invalid-catalog" }
     if (!adapters.length) return { type: "empty" }
 
+    const list: ExternalSessionSource["list"] = adapters.some((adapter) => adapter.canList)
+      ? async (target, signal) => {
+          const unavailable = () => new Error("External session listing is unavailable for this scope.")
+          const { cursor, harnessID } = target
+          if (
+            !selected(signal) ||
+            target.server !== scope.server ||
+            target.project !== scope.project ||
+            !adapters.some((adapter) => adapter.id === harnessID && adapter.canList) ||
+            (cursor !== undefined && !boundedID(cursor, 4096))
+          )
+            throw unavailable()
+          try {
+            // Explicit refresh rechecks the capability and reestablishes the
+            // Location if it fell out of the server cache. Do not retry a page.
+            if (
+              target.refresh &&
+              !(await adaptersFor(signal))?.some((adapter) => adapter.id === harnessID && adapter.canList)
+            )
+              throw unavailable()
+            if (!selected(signal)) throw unavailable()
+            const response = await sdk.list(
+              { directory: context.directory, adapterID: harnessID, ...(cursor === undefined ? {} : { cursor }) },
+              { signal },
+            )
+            if (!selected(signal) || !matchingScope(response?.location, context)) throw unavailable()
+            const page = listPage(response.data, harnessID)
+            if (!page) throw unavailable()
+            return page
+          } catch {
+            // Do not expose SDK/adapter errors, which may include row metadata or cursors.
+            throw unavailable()
+          }
+        }
+      : undefined
     return {
       type: "ready",
       source: {
         scope,
-        harnesses: adapters.map((adapter) => ({ id: adapter.id, label: adapter.name, canList: false })),
+        harnesses: adapters,
+        list,
         async open(target, requestSignal) {
           if (!selected(requestSignal) || target.server !== scope.server || target.project !== scope.project)
             return { type: "stale" }
@@ -123,6 +152,59 @@ export async function loadExternalSessionCatalog(
   } catch (cause) {
     return selected(signal) ? failure(cause) : { type: "stale" }
   }
+}
+
+function catalogAdapters(value: unknown): ExternalSessionSource["harnesses"] | undefined {
+  if (!Array.isArray(value)) return
+  const adapters = []
+  const ids = new Set<string>()
+  for (const adapter of value) {
+    if (
+      !isRecord(adapter) ||
+      !boundedID(adapter.id, 256) ||
+      ids.has(adapter.id) ||
+      !nonblank(adapter.name) ||
+      adapter.exactID !== true ||
+      (adapter.listing !== undefined && typeof adapter.listing !== "boolean")
+    )
+      return
+    ids.add(adapter.id)
+    adapters.push({ id: adapter.id, label: adapter.name, canList: adapter.listing === true })
+  }
+  return adapters
+}
+
+function listPage(value: unknown, adapterID: string) {
+  if (
+    !isRecord(value) ||
+    value.adapterID !== adapterID ||
+    !Array.isArray(value.sessions) ||
+    value.sessions.length > 50 ||
+    (value.nextCursor !== undefined && !boundedID(value.nextCursor, 4096))
+  )
+    return
+  const sessions: { id: string; title?: string }[] = []
+  const ids = new Set<string>()
+  for (const row of value.sessions) {
+    if (
+      !isRecord(row) ||
+      !boundedID(row.externalSessionID, 4096) ||
+      ids.has(row.externalSessionID) ||
+      (row.title !== undefined &&
+        (typeof row.title !== "string" || !row.title.isWellFormed() || Buffer.byteLength(row.title) > 512))
+    )
+      return
+    // cwd isn't part of the projection. If an older/nonconforming peer leaks
+    // raw metadata, don't present a row with an unverifiable location.
+    if ("cwd" in row || "directory" in row || "workspaceID" in row || "projectID" in row) return
+    ids.add(row.externalSessionID)
+    sessions.push({ id: row.externalSessionID, title: row.title })
+  }
+  return { sessions, next: value.nextCursor }
+}
+
+function boundedID(value: unknown, max: number): value is string {
+  return nonblank(value) && value.isWellFormed() && Buffer.byteLength(value) <= max
 }
 
 function matchingScope(value: ExternalSessionScope | undefined, context: ExternalSessionContext) {

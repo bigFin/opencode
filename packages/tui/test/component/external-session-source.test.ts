@@ -48,7 +48,7 @@ async function ready(current: () => ExternalSessionContext, signal = new AbortCo
   return result.source
 }
 
-test("uses the selected SDK for both operations; the DTO has no list route and the exact ID survives transport", async () => {
+test("uses the selected SDK for manual-only catalog and open; the exact ID survives transport", async () => {
   const selected = transport("selected")
   const other = transport("other")
   const signal = new AbortController().signal
@@ -110,9 +110,85 @@ test("refuses an explicit workspace and invalid exact IDs without dispatch; empt
   expect(await loadExternalSessionCatalog(() => unsupported.context, signal)).toEqual({ type: "unsupported-location" })
   expect(unsupported.seen.map((call) => call.url.pathname)).toEqual([catalogPath])
   const malformed = transport("malformed", () =>
-    json({ location, data: { adapters: [{ ...adapter, listing: true }] } }),
+    json({ location, data: { adapters: [{ ...adapter, listing: "true" }] } }),
   )
   expect(await loadExternalSessionCatalog(() => malformed.context, signal)).toEqual({ type: "invalid-catalog" })
+})
+
+const listPath = `${catalogPath}/list`
+const listingCatalog = {
+  location,
+  data: {
+    adapters: [
+      { ...adapter, listing: true },
+      { ...adapter, id: "manual" },
+    ],
+  },
+}
+const request = { server, project: directory, harnessID: adapter.id }
+const cursor = "  Opaque/Case:+#  "
+const page = {
+  location,
+  data: {
+    adapterID: adapter.id,
+    sessions: [{ externalSessionID: externalID, title: "Same title" }],
+    nextCursor: cursor,
+  },
+}
+
+test("uses the selected SDK, exact Location and cursor; never lists a manual adapter or opens", async () => {
+  const selected = transport("selected", (url) => json(url.pathname === catalogPath ? listingCatalog : page))
+  const signal = new AbortController().signal
+  const source = await ready(() => selected.context)
+  expect(source.harnesses.map((a) => a.canList)).toEqual([true, false])
+  await expect(source.list!({ ...request, harnessID: "manual" }, signal)).rejects.toThrow("unavailable")
+  await expect(source.list!({ ...request, project: "/different" }, signal)).rejects.toThrow("unavailable")
+  expect(await source.list!(request, signal)).toEqual({
+    sessions: [{ id: externalID, title: "Same title" }],
+    next: cursor,
+  })
+  await source.list!({ ...request, cursor }, signal)
+  await source.list!({ ...request, refresh: true }, signal)
+  expect(
+    selected.seen.map(({ url, body, request }) => [url.pathname, [...url.searchParams], request.method, body]),
+  ).toEqual([
+    [catalogPath, [["directory", directory]], "GET", undefined],
+    [listPath, [["directory", directory]], "POST", { adapterID: adapter.id }],
+    [listPath, [["directory", directory]], "POST", { adapterID: adapter.id, cursor }],
+    [catalogPath, [["directory", directory]], "GET", undefined],
+    [listPath, [["directory", directory]], "POST", { adapterID: adapter.id }],
+  ])
+})
+
+test("missing listing capability retains exact-ID fallback without a list request", async () => {
+  const { listing, ...manual } = adapter
+  expect(listing).toBe(false)
+  const selected = transport("selected", (url) =>
+    json(url.pathname === catalogPath ? { location, data: { adapters: [manual] } } : opened),
+  )
+  const source = await ready(() => selected.context)
+  expect(source.list).toBeUndefined()
+  expect((await source.open(target, new AbortController().signal)).type).toBe("opened")
+  expect(selected.seen.map((call) => call.url.pathname)).toEqual([catalogPath, openPath])
+})
+
+test.each([
+  ["directory", { ...page, location: { ...location, directory: "/other" } }],
+  ["project", { ...page, location: { ...location, projectID: "proj_other" } }],
+  ["workspace", { ...page, location: { ...location, workspaceID: "ws_other" } }],
+  ["adapter", { ...page, data: { ...page.data, adapterID: "other" } }],
+  ["native cwd leak", { ...page, data: { ...page.data, sessions: [{ ...page.data.sessions[0], cwd: "/other" }] } }],
+  ["duplicate in page", { ...page, data: { ...page.data, sessions: [...page.data.sessions, ...page.data.sessions] } }],
+  ["bad cursor", { ...page, data: { ...page.data, nextCursor: null } }],
+  [
+    "oversize title",
+    { ...page, data: { ...page.data, sessions: [{ ...page.data.sessions[0], title: "界".repeat(200) }] } },
+  ],
+])("rejects the whole SDK page with invalid %s, without opening", async (_label, value) => {
+  const selected = transport("selected", (url) => json(url.pathname === catalogPath ? listingCatalog : value))
+  const source = await ready(() => selected.context)
+  await expect(source.list!(request, new AbortController().signal)).rejects.toThrow("unavailable")
+  expect(selected.seen.map((call) => call.url.pathname)).toEqual([catalogPath, listPath])
 })
 
 test.each([

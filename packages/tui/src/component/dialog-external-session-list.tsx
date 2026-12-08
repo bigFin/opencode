@@ -22,7 +22,7 @@ export type ExternalSessionSource = {
   scope: Scope
   harnesses: readonly Harness[]
   list?(
-    request: Scope & { harnessID: string; cursor?: string },
+    request: Scope & { harnessID: string; cursor?: string; refresh?: true },
     signal: AbortSignal,
   ): Promise<{ sessions: Session[]; next?: string }>
   open(request: Target, signal: AbortSignal): Promise<OpenResult>
@@ -92,24 +92,35 @@ function DialogHarnessSessions(props: {
   const [opening, setOpening] = createSignal(false)
   const [openError, setOpenError] = createSignal<string>()
   const [binding, setBinding] = createSignal<ExternalSessionBinding>()
+  const usedCursors = new Set<string>()
   const requests = new AbortController()
   const signal = requests.signal
   const canList = () => props.harness.canList && props.source.list !== undefined
   onCleanup(() => requests.abort())
 
-  async function load(cursor?: string) {
+  async function load(cursor?: string, refresh?: true) {
     if (listing() || !props.harness.canList || !props.source.list) return
+    if (cursor === undefined) usedCursors.clear()
+    else if (usedCursors.has(cursor)) return
+    else usedCursors.add(cursor)
     setListing(true)
     setListError(false)
     try {
-      const page = await props.source.list({ ...props.source.scope, harnessID: props.harness.id, cursor }, signal)
+      const page = await props.source.list(
+        { ...props.source.scope, harnessID: props.harness.id, cursor, ...(refresh && { refresh }) },
+        signal,
+      )
       if (signal.aborted) return
-      const rows = new Map((cursor ? sessions() : []).map((session) => [session.id, session]))
-      for (const session of page.sessions) rows.set(session.id, session)
+      const rows = new Map((cursor === undefined ? [] : sessions()).map((session) => [session.id, session]))
+      for (const session of page.sessions) if (!rows.has(session.id)) rows.set(session.id, session)
       setSessions([...rows.values()])
-      setNext(page.next)
+      setNext(page.next !== undefined && !usedCursors.has(page.next) ? page.next : undefined)
     } catch {
-      if (!signal.aborted) setListError(true)
+      if (!signal.aborted) {
+        setSessions([])
+        setNext(undefined)
+        setListError(true)
+      }
     } finally {
       if (!signal.aborted) setListing(false)
     }
@@ -159,9 +170,9 @@ function DialogHarnessSessions(props: {
 
   const options = createMemo(() =>
     sessions().map((session) => ({
-      title: session.title || "Untitled session",
+      title: displayText(session.title || "Untitled session"),
       footer: [
-        session.id.length > 15 ? `${session.id.slice(0, 8)}…${session.id.slice(-6)}` : session.id,
+        displayText(session.id.length > 15 ? `${session.id.slice(0, 8)}…${session.id.slice(-6)}` : session.id),
         session.updated,
       ]
         .filter(Boolean)
@@ -231,7 +242,7 @@ function DialogHarnessSessions(props: {
                   bind: "ctrl+g",
                   selection: "none",
                   hidden: !canList(),
-                  onTrigger: () => void load(),
+                  onTrigger: () => void load(undefined, true),
                 },
                 {
                   command: "dialog.external_session.more",
@@ -239,7 +250,10 @@ function DialogHarnessSessions(props: {
                   bind: "ctrl+o",
                   selection: "none",
                   hidden: !next(),
-                  onTrigger: () => void load(next()),
+                  onTrigger: () => {
+                    const cursor = next()
+                    if (cursor !== undefined) void load(cursor)
+                  },
                 },
               ]}
               emptyView={<ExternalStatus message={listStatus()} error={listError()} />}
@@ -286,7 +300,7 @@ function DialogHarnessSessions(props: {
               }
         }
       >
-        <ExternalStatus message={`External ID: ${target()}`} inset={0} />
+        <ExternalStatus message={`External ID: ${displayText(target() ?? "")}`} inset={0} />
         <Show when={opening()}>
           <ExternalStatus message="Opening existing session…" inset={0} />
         </Show>
@@ -307,6 +321,12 @@ function DialogHarnessSessions(props: {
       </DialogLayout>
     </Show>
   )
+}
+
+// The exact ID remains untouched in the request; only the terminal rendering
+// escapes control characters and bidi overrides.
+function displayText(value: string) {
+  return value.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
 }
 
 const openErrors = {

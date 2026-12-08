@@ -484,12 +484,16 @@ test("a response from the previous server is ignored after switching capability"
 
 const sdkCatalogPath = "/api/experimental/external-session"
 const sdkOpenPath = `${sdkCatalogPath}/open`
+const sdkListPath = `${sdkCatalogPath}/list`
 const sdkScope = { directory, projectID: "proj_test", workspaceID: null }
 const sdkExactID = "  External/Case Sensitive:007  "
 
-function sdkCatalog(name: string, location = sdkScope) {
-  return json({ location, data: { adapters: [{ id: "sdk-fixture", name, exactID: true, listing: false }] } })
+function sdkCatalog(name: string, location = sdkScope, listing = false) {
+  return json({ location, data: { adapters: [{ id: "sdk-fixture", name, exactID: true, listing }] } })
 }
+
+const sdkPage = (sessions: { externalSessionID: string; title?: string }[], nextCursor?: string, location = sdkScope) =>
+  json({ location, data: { adapterID: "sdk-fixture", sessions, nextCursor } })
 
 function sdkBinding(id: string, location = sdkScope) {
   return {
@@ -612,6 +616,162 @@ test("SDK catalog without eligible adapters keeps the staged external tab hidden
   setup.app.mockInput.pressKey("t", { ctrl: true })
   await setup.app.renderOnce()
   expect(setup.app.captureCharFrame()).not.toContain("Choose a harness")
+})
+
+test("SDK listing is lazy; refresh and exact pagination do not open, same-title rows stay distinct", async () => {
+  const traffic: { path: string; body: unknown }[] = []
+  let pages = 0
+  const first = { externalSessionID: "fixture-A", title: "Same title" }
+  const second = { externalSessionID: sdkExactID, title: "Same title" }
+  const cursor = "  Opaque/Case#+  "
+  await using setup = await renderSessionList(
+    [],
+    async (url, request) => {
+      if (!url.pathname.startsWith(sdkCatalogPath)) return
+      expect(url.searchParams.get("directory")).toBe(directory)
+      traffic.push({ path: url.pathname, body: request.method === "POST" ? await request.json() : undefined })
+      if (url.pathname === sdkCatalogPath) return sdkCatalog("SDK Listing CLI", sdkScope, true)
+      if (url.pathname === sdkOpenPath) return json(sdkBinding("ses_listed_wrapper"))
+      if (url.pathname === sdkListPath) {
+        pages++
+        if (pages <= 2) return sdkPage([first], cursor)
+        if (pages === 3) return sdkPage([first, second], "another")
+        return sdkPage([second], cursor)
+      }
+    },
+    { externalCatalog: true },
+  )
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  expect(traffic.map((r) => r.path)).toEqual([sdkCatalogPath])
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Same title"))
+  app.mockInput.pressKey("g", { ctrl: true })
+  await app.waitFor(() => pages === 2)
+  await app.waitForFrame((frame) => frame.includes("Same title") && !frame.includes("Loading sessions"))
+  app.mockInput.pressKey("o", { ctrl: true })
+  const frame = await app.waitForFrame((frame) => frame.match(/Same title/g)?.length === 2)
+  expect(frame).toContain("fixture-A")
+  app.mockInput.pressKey("o", { ctrl: true })
+  await app.waitFor(() => pages === 4)
+  await app.waitForFrame((frame) => !frame.includes("load more"))
+  app.mockInput.pressKey("o", { ctrl: true })
+  app.mockInput.pressArrow("down")
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Open existing session") && frame.includes(sdkExactID.trim()))
+  expect(traffic.map((r) => r.path)).toEqual([
+    sdkCatalogPath,
+    sdkListPath,
+    sdkCatalogPath,
+    sdkListPath,
+    sdkListPath,
+    sdkListPath,
+  ])
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("ses_listed_wrapper"))
+  expect(traffic.filter((r) => r.path !== sdkCatalogPath)).toEqual([
+    { path: sdkListPath, body: { adapterID: "sdk-fixture" } },
+    { path: sdkListPath, body: { adapterID: "sdk-fixture" } },
+    { path: sdkListPath, body: { adapterID: "sdk-fixture", cursor } },
+    { path: sdkListPath, body: { adapterID: "sdk-fixture", cursor: "another" } },
+    { path: sdkOpenPath, body: { adapterID: "sdk-fixture", externalSessionID: sdkExactID } },
+  ])
+})
+
+test.each(["not-found", "wrong-location", "lost-capability"])(
+  "SDK listing failure leaves exact-ID entry available: %s",
+  async (mode) => {
+    let catalogs = 0
+    let pages = 0
+    let opens = 0
+    await using setup = await renderSessionList(
+      [],
+      (url) => {
+        if (url.pathname === sdkCatalogPath)
+          return sdkCatalog("SDK Listing CLI", sdkScope, ++catalogs === 1 || mode !== "lost-capability")
+        if (url.pathname === sdkOpenPath) {
+          opens++
+          return json(sdkBinding("ses_manual"))
+        }
+        if (url.pathname === sdkListPath) {
+          pages++
+          if (mode === "lost-capability") return sdkPage([{ externalSessionID: "first", title: "Earlier row" }])
+          if (mode === "wrong-location")
+            return sdkPage([{ externalSessionID: "other", title: "Cross-directory row" }], undefined, {
+              ...sdkScope,
+              directory: "/other",
+            })
+          return json(
+            { _tag: "ExternalListUnavailableError", reason: "location-not-ready", message: "fixture" },
+            { status: 404 },
+          )
+        }
+      },
+      { externalCatalog: true },
+    )
+    const app = setup.app
+    await app.waitForFrame((frame) => frame.includes("External harnesses"))
+    app.mockInput.pressKey("t", { ctrl: true })
+    await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+    app.mockInput.pressEnter()
+    if (mode === "lost-capability") {
+      await app.waitForFrame((frame) => frame.includes("Earlier row"))
+      app.mockInput.pressKey("g", { ctrl: true })
+    }
+    const frame = await app.waitForFrame((frame) => frame.includes("Could not list sessions"))
+    expect(frame).not.toContain("Cross-directory row")
+    expect(frame).not.toContain("Earlier row")
+    expect([pages, opens]).toEqual([1, 0])
+    app.mockInput.pressKey("e", { ctrl: true })
+    await app.waitForFrame((frame) => frame.includes("Review exact ID"))
+    await app.mockInput.typeText(sdkExactID)
+    app.mockInput.pressEnter()
+    await app.waitForFrame((frame) => frame.includes("Open existing session"))
+    expect(opens).toBe(0)
+    app.mockInput.pressEnter()
+    await app.waitForFrame((frame) => frame.includes("ses_manual"))
+    expect(opens).toBe(1)
+  },
+)
+
+test("a held list reply cannot show rows after reconnect at the same server URL", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<AbortSignal>()
+  const next = createFetch((url) => {
+    if (url.pathname === sdkCatalogPath) return sdkCatalog("Replacement CLI")
+    if (url.pathname === sdkListPath || url.pathname === sdkOpenPath) throw new Error("unexpected replay")
+  }, createEventStream())
+  await using setup = await renderSessionList(
+    [],
+    (url, request) => {
+      if (url.pathname === sdkCatalogPath) return sdkCatalog("Old CLI", sdkScope, true)
+      if (url.pathname === sdkListPath) {
+        started.resolve(request.signal)
+        return pending.promise
+      }
+    },
+    {
+      externalCatalog: true,
+      service: { reconnect: async () => ({ api: createApi(next.fetch), url: "http://test" }), restart: async () => {} },
+    },
+  )
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  app.mockInput.pressEnter()
+  const signal = await started.promise
+  setup.events.disconnect()
+  await app.waitFor(() => signal.aborted)
+  pending.resolve(sdkPage([{ externalSessionID: "stale", title: "Stale listing row" }]))
+  await app.waitForFrame((frame) => frame.includes("Sessions") && frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Replacement CLI"))
+  app.mockInput.pressEnter()
+  const frame = await app.waitForFrame((frame) => frame.includes("does not list sessions"))
+  expect(frame).not.toContain("Stale listing row")
 })
 
 test("SDK reconnect at the same URL aborts a stale open without navigating or replaying it on the next server", async () => {
