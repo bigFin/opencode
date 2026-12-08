@@ -136,7 +136,8 @@ const approved = Effect.fnUntraced(function* (id: string) {
   if (!(yield* flags.enabled("external_session_first_send")) || !(yield* flags.enabled("external_session_restore")))
     return yield* new FirstSendError({ reason: "unavailable" })
   const backend = (yield* backends.existing(flags)).find((entry) => entry.id === id)
-  if (!backend?.firstSendPolicy || !backend.connectExisting) return yield* new FirstSendError({ reason: "unavailable" })
+  if (!backend?.firstSendPolicy || !(backend.verifyRead || backend.connectExisting))
+    return yield* new FirstSendError({ reason: "unavailable" })
   if (backend.firstSendFlag && !(yield* flags.enabled(backend.firstSendFlag)))
     return yield* new FirstSendError({ reason: "unavailable" })
   return backend

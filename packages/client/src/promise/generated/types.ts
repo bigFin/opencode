@@ -419,7 +419,7 @@ export type SpaceCursor = string
 
 export type SpaceEpoch = string
 
-export type ExternalSessionAdapter = { id: string; name: string; exactID: true; listing: boolean }
+export type ExternalSessionAdapter = { id: string; name: string; exactID: boolean; listing: boolean }
 
 export type ExternalSessionListPage = {
   adapterID: string

@@ -2874,7 +2874,7 @@ export type ExperimentalExternalSessionCatalogOutput = {
     readonly adapters: ReadonlyArray<{
       readonly id: string
       readonly name: string
-      readonly exactID: true
+      readonly exactID: boolean
       readonly listing: boolean
     }>
   }

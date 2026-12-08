@@ -1,7 +1,11 @@
 import { expect } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { OpenCode } from "@opencode/client"
+import { Database } from "@opencode/core/database/database"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
+import { connectExistingCodexWriter } from "@opencode/core/session/acp/codex"
+import { exactTargetKey } from "@opencode/core/session/acp/receipt"
 import { Provider } from "@opencode/core/provider"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Location } from "@opencode/schema/location"
@@ -15,7 +19,7 @@ import { serveRoutes } from "./fixture/routes"
 const endpoint = "/api/experimental/external-session"
 const externalSessionID = "Opaque:Case/001 "
 const test = process.platform === "win32" ? it.live.skip : it.live
-test("offers Codex only for explicit configured restore and classifies exact structured busy only on resume", () =>
+test("does not resume to open Codex wrappers; reuses a scoped binding and keeps writer refusal on the writer connector", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     const executable = path.join(tmp.path, "codex-launcher")
@@ -37,6 +41,7 @@ test("offers Codex only for explicit configured restore and classifies exact str
             experimental: {
               all_flags: true,
               external_session_restore: name !== "restore-off",
+              external_session_list: true,
               codex_acp_restore: name === "codex-off" ? undefined : true,
               antigravity: false,
             },
@@ -97,10 +102,32 @@ test("offers Codex only for explicit configured restore and classifies exact str
         })
         expect(yield* call("on")).toMatchObject({
           status: 200,
-          body: { data: { adapters: [{ id: "codex-acp", exactID: true, listing: false }] } },
+          body: { data: { adapters: [{ id: "codex-acp", exactID: false, listing: true }] } },
         })
         for (const input of [{}, { externalSessionID: " " }, { externalSessionID, command: [executable] }])
           expect(yield* call("on", input)).toMatchObject({ status: 400 })
+        expect(yield* wire).toEqual([])
+        expect(yield* call("on", { externalSessionID })).toMatchObject({ status: 409, body: { reason: "unsupported" } })
+        expect(yield* wire).toEqual([])
+        const fetch: typeof globalThis.fetch = Object.assign(
+          (url: URL | RequestInfo, init?: RequestInit) => server.fetch(String(url), init),
+          { preconnect: () => {} },
+        )
+        const client = OpenCode.make({ baseUrl: "http://opencode.local", fetch })
+        const seeded = yield* Effect.promise(() => client.session.create({ location: { directory } }))
+        const db = Context.get(server.context, Database.Service).db
+        yield* db.$client.unsafe("UPDATE session_v2 SET external_target = ?, external_read_only = 1 WHERE id = ?", [
+          exactTargetKey({ directory, backendID: "codex-acp", sessionId: externalSessionID }),
+          seeded.id,
+        ])
+        expect(yield* call("on", { externalSessionID })).toMatchObject({
+          status: 200,
+          body: { data: { sessionID: seeded.id, externalSessionID, readOnly: true } },
+        })
+        expect(yield* call("on", { externalSessionID: externalSessionID.trim() })).toMatchObject({
+          status: 409,
+          body: { reason: "unsupported" },
+        })
         expect(yield* wire).toEqual([])
         for (const [mode, status, reason] of [
           ["wrong-version", 409, "unsupported"],
@@ -113,11 +140,27 @@ test("offers Codex only for explicit configured restore and classifies exact str
           ["ok", 200, undefined],
         ] as const) {
           yield* Effect.promise(() => Bun.write(path.join(directory, "codex-mode"), mode))
-          const opened = yield* call("on", { externalSessionID })
-          expect(opened.status).toBe(status)
-          if (reason) expect(opened.body).toMatchObject({ reason })
-          if (status === 502) expect(opened.body).toMatchObject({ _tag: "ExternalRestoreUnknownError" })
-          if (status === 200) expect(opened.body.data).toMatchObject({ externalSessionID, readOnly: true })
+          const result = yield* Effect.tryPromise(async (signal) => {
+            const peer = await connectExistingCodexWriter(
+              directory,
+              {
+                requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+                sessionUpdate: () => {},
+              },
+              signal,
+              externalSessionID,
+            )
+            await peer.close()
+            return peer.sessionId
+          }).pipe(Effect.result)
+          if (status === 200) expect(result).toMatchObject({ _tag: "Success", success: externalSessionID })
+          else {
+            expect(result._tag).toBe("Failure")
+            if (result._tag === "Failure") {
+              if (reason) expect(result.failure.cause).toMatchObject({ reason })
+              else expect(result.failure.cause).not.toHaveProperty("reason")
+            }
+          }
         }
         const requests = yield* wire
         expect(requests.map((entry) => entry.method)).toEqual([

@@ -20,13 +20,7 @@ type Resume = { sessionId: string; legacy?: boolean } & (
 
 const CLOSE_TIMEOUT_MS = 2_000
 
-async function start(
-  command: readonly [string, ...string[]],
-  cwd: string,
-  signal: AbortSignal,
-  maxMessageBytes: number,
-) {
-  const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
+export function launchAcpProcess(command: readonly [string, ...string[]], cwd: string, signal: AbortSignal) {
   signal.throwIfAborted()
   const child = spawn(command[0], command.slice(1), {
     cwd,
@@ -80,6 +74,19 @@ async function start(
         clearTimeout(timer)
       }
     })())
+  const rpc = <T>(request: Promise<T>) => Promise.race([exited.promise, request])
+  signal.addEventListener("abort", stop, { once: true })
+  return { child, rpc, close, reaped, detach: () => signal.removeEventListener("abort", stop) }
+}
+
+async function start(
+  command: readonly [string, ...string[]],
+  cwd: string,
+  signal: AbortSignal,
+  maxMessageBytes: number,
+) {
+  const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
+  const { child, rpc, close, reaped, detach } = launchAcpProcess(command, cwd, signal)
   const stdout = new ReadableStream<Uint8Array>({
     start(controller) {
       child.stdout.on("data", (chunk: Buffer) => controller.enqueue(chunk))
@@ -96,9 +103,7 @@ async function start(
   const stream = ndJsonStream(Writable.toWeb(child.stdin), stdout, {
     maxMessageBytes,
   })
-  const rpc = <T>(request: Promise<T>) => Promise.race([exited.promise, request])
-  signal.addEventListener("abort", stop, { once: true })
-  return { stream, ClientSideConnection, rpc, close, reaped, detach: () => signal.removeEventListener("abort", stop) }
+  return { stream, ClientSideConnection, rpc, close, reaped, detach }
 }
 
 export type ListCommand = {

@@ -13,8 +13,7 @@ import { Slug } from "../../util/slug.js"
 import { SessionEvent } from "../event.js"
 import { SessionSchema } from "../schema.js"
 import { SessionTable } from "../sql.js"
-import type { AcpBackend } from "./backend.js"
-import { verifyExistingPeer } from "./peer.js"
+import { type ExistingVerifier, verifyExistingBinding } from "./peer.js"
 import { creationMarker } from "./read-only.js"
 import { exactTargetKey } from "./receipt.js"
 import { RestoreRejection } from "./restore-rejection.js"
@@ -26,13 +25,13 @@ const opens = KeyedMutex.makeUnsafe<string>()
 // Internal opener only. Callers must supply a configured descriptor resolved
 // for the current local Location, never an executable or model from a client.
 export const openExisting = Effect.fn("SessionAcp.openExisting")(function* (input: {
-  readonly backend: Pick<AcpBackend.Descriptor, "id" | "connectExisting">
+  readonly backend: ExistingVerifier
   readonly sessionId: string
   readonly modelID?: string
 }) {
   const location = yield* Location.Service
   const environment = yield* Environment.Service
-  if (!environment.local || !input.backend.connectExisting)
+  if (!environment.local || (input.backend.verifyRead && location.workspaceID !== undefined))
     return yield* Effect.fail(new Error("ACP external restore is unavailable"))
   const ref = LocationServiceMap.canonical(
     Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
@@ -59,7 +58,7 @@ export const openExisting = Effect.fn("SessionAcp.openExisting")(function* (inpu
       const existing = yield* find
       if (existing) return { ...existing, target }
       yield* Effect.tryPromise({
-        try: (signal) => verifyExistingPeer(input.backend, { ...target, cwd: ref.directory }, input.modelID, signal),
+        try: (signal) => verifyExistingBinding(input.backend, { ...target, cwd: ref.directory }, input.modelID, signal),
         catch: (cause) => (cause instanceof RestoreRejection ? cause : new Error("ACP verification failed", { cause })),
       })
       const sessionID = SessionSchema.ID.create()

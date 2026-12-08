@@ -23,7 +23,9 @@ const Scope = Schema.Struct({
 const Adapter = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  exactID: Schema.Literal(true),
+  exactID: Schema.Boolean.annotate({
+    description: "Whether the adapter can verify and create a new exact-ID wrapper.",
+  }),
   listing: Schema.Boolean,
 }).annotate({ identifier: "ExternalSession.Adapter" })
 

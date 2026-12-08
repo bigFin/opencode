@@ -33,6 +33,9 @@ export interface ExistingDescriptor {
   readonly flag?: Flag.Key
   // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
   readonly connectExisting?: ConnectExisting
+  // Trusted read-only verification must prove the exact binding for this
+  // Location. A protocol's ability to read an ID is not proof of membership.
+  readonly verifyRead?: (cwd: string, signal: AbortSignal, sessionId: string) => Promise<void>
   // Optional non-spawning availability check. Negotiated qualification still happens on open.
   readonly existingAvailable?: () => boolean
   // Code-only approval for exactly initialize + list, independent of restore/send.
@@ -105,7 +108,7 @@ export const layer = (backends: readonly Registered[] = builtins) => {
       return Service.of({
         existing: (flags) =>
           Effect.gen(function* () {
-            if (Option.isNone(providers) || !backends.some((backend) => backend.connectExisting)) return []
+            if (Option.isNone(providers)) return []
             const available = new Set(
               (yield* providers.value.available())
                 .filter((provider) => provider.package === "")
@@ -113,7 +116,7 @@ export const layer = (backends: readonly Registered[] = builtins) => {
             )
             return yield* Effect.filter(backends, (backend) => {
               if (
-                !backend.connectExisting ||
+                !(backend.verifyRead || backend.connectExisting || backend.listing) ||
                 !available.has(backend.providerID) ||
                 backend.existingAvailable?.() === false
               )

@@ -36,7 +36,7 @@ import {
   prepareOrdinaryPeer,
   promptExistingOnce,
   SETUP_MS,
-  verifyExistingPeer,
+  verifyExistingBinding,
   type ExistingBinding,
 } from "./peer.js"
 
@@ -763,7 +763,7 @@ export const make = Effect.gen(function* () {
     // Admission does not hold a writer lease. A later confirmed send reopens and rechecks the exact ID.
     admitExisting: (backend: AcpBackend.Descriptor, binding: ExistingBinding, modelID?: string) =>
       Effect.tryPromise(async (signal) => {
-        await verifyExistingPeer(backend, binding, modelID, signal)
+        await verifyExistingBinding(backend, binding, modelID, signal)
         return binding
       }),
     // Only call after explicit confirmation and under the future binding operation's session ownership.

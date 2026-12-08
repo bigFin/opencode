@@ -225,7 +225,7 @@ export const makeExternalSession = Effect.gen(function* () {
                 adapters: result.adapters.map((backend) => ({
                   id: backend.id,
                   name: backend.name,
-                  exactID: true as const,
+                  exactID: Boolean(backend.verifyRead || backend.connectExisting),
                   listing: enabled && backend.listing?.(result.location.directory) !== undefined,
                 })),
               },

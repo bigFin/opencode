@@ -1,5 +1,6 @@
 import type { Client } from "@agentclientprotocol/sdk"
 import type { AcpBackend, Peer } from "./backend.js"
+import { RestoreRejection } from "./restore-rejection.js"
 
 export const SETUP_MS = 60_000
 
@@ -8,6 +9,29 @@ export type ExistingBinding = {
   readonly backendID: string
   readonly cwd: string
   readonly sessionId: string
+}
+
+export type ExistingVerifier = Pick<AcpBackend.ExistingDescriptor, "id" | "verifyRead" | "connectExisting">
+
+export async function verifyExistingBinding(
+  backend: ExistingVerifier,
+  binding: ExistingBinding,
+  modelID: string | undefined,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  if (binding.backendID !== backend.id || !binding.sessionId.trim() || !binding.sessionId.isWellFormed())
+    throw new RestoreRejection("refused", "Invalid exact ACP binding")
+  if (backend.verifyRead) {
+    if (modelID !== undefined) throw new RestoreRejection("unsupported", "A read cannot select a model")
+    await backend.verifyRead(binding.cwd, signal, binding.sessionId)
+    signal.throwIfAborted()
+    return
+  }
+  // Older openers (including Antigravity) retain their existing behavior.
+  // An unqualified adapter must not provide this connector as a read fallback.
+  if (!backend.connectExisting) throw new RestoreRejection("unsupported", "No qualified external-session opener")
+  return verifyExistingPeer(backend, binding, modelID, signal)
 }
 
 export async function openExistingPeer(

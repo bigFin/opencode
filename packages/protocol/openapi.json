@@ -22467,7 +22467,7 @@
           },
           "exactID": {
             "type": "boolean",
-            "enum": [true]
+            "description": "Whether the adapter can verify and create a new exact-ID wrapper."
           },
           "listing": {
             "type": "boolean"
