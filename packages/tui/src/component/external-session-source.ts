@@ -11,6 +11,7 @@ import {
 import { Session } from "@opencode/schema/session"
 import { Schema } from "effect"
 import path from "node:path"
+import { createSignal } from "solid-js"
 import { isRecord } from "../util/record"
 import type { ExternalOpenFailure, ExternalSessionSource } from "./dialog-external-session-list"
 
@@ -72,6 +73,14 @@ export async function loadExternalSessionCatalog(
     if (!adapters) return { type: "invalid-catalog" }
     if (!adapters.length) return { type: "empty" }
 
+    // Refresh can change restore eligibility without disabling browsing.
+    const [latestCatalog, setLatestCatalog] = createSignal(adapters)
+    const harnesses = adapters.map((adapter) => ({
+      ...adapter,
+      get canOpen() {
+        return latestCatalog().some((item) => item.id === adapter.id && item.canOpen)
+      },
+    }))
     const list: ExternalSessionSource["list"] = adapters.some((adapter) => adapter.canList)
       ? async (target, signal) => {
           const unavailable = () => new Error("External session listing is unavailable for this scope.")
@@ -87,11 +96,12 @@ export async function loadExternalSessionCatalog(
           try {
             // Explicit refresh rechecks the capability and reestablishes the
             // Location if it fell out of the server cache. Do not retry a page.
-            if (
-              target.refresh &&
-              !(await adaptersFor(signal))?.some((adapter) => adapter.id === harnessID && adapter.canList)
-            )
-              throw unavailable()
+            if (target.refresh) {
+              const refreshed = await adaptersFor(signal).catch(() => undefined)
+              if (!selected(signal)) throw unavailable()
+              setLatestCatalog(refreshed ?? [])
+              if (!refreshed?.some((adapter) => adapter.id === harnessID && adapter.canList)) throw unavailable()
+            }
             if (!selected(signal)) throw unavailable()
             const response = await sdk.list(
               { directory: context.directory, adapterID: harnessID, ...(cursor === undefined ? {} : { cursor }) },
@@ -111,12 +121,14 @@ export async function loadExternalSessionCatalog(
       type: "ready",
       source: {
         scope,
-        harnesses: adapters,
+        harnesses,
         list,
         async open(target, requestSignal) {
           if (!selected(requestSignal) || target.server !== scope.server || target.project !== scope.project)
             return { type: "stale" }
-          if (!adapters.some((adapter) => adapter.id === target.harnessID)) return { type: "adapter-unavailable" }
+          const harness = harnesses.find((adapter) => adapter.id === target.harnessID)
+          if (!harness) return { type: "adapter-unavailable" }
+          if (!harness.canOpen) return { type: "unsupported" }
           if (!nonblank(target.externalID) || target.externalID.length > 4096) return { type: "invalid-request" }
           try {
             const response = await sdk.open(
@@ -164,12 +176,12 @@ function catalogAdapters(value: unknown): ExternalSessionSource["harnesses"] | u
       !boundedID(adapter.id, 256) ||
       ids.has(adapter.id) ||
       !nonblank(adapter.name) ||
-      adapter.exactID !== true ||
+      typeof adapter.exactID !== "boolean" ||
       (adapter.listing !== undefined && typeof adapter.listing !== "boolean")
     )
       return
     ids.add(adapter.id)
-    adapters.push({ id: adapter.id, label: adapter.name, canList: adapter.listing === true })
+    adapters.push({ id: adapter.id, label: adapter.name, canList: adapter.listing === true, canOpen: adapter.exactID })
   }
   return adapters
 }

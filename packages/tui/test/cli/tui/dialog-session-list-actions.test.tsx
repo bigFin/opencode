@@ -228,7 +228,7 @@ const otherID = "provider-original-session-A"
 function externalSource(overrides: Partial<ExternalSessionSource> = {}): ExternalSessionSource {
   return {
     scope,
-    harnesses: [{ id: "fixture", label: "Fixture CLI", canList: true }],
+    harnesses: [{ id: "fixture", label: "Fixture CLI", canList: true, canOpen: true }],
     list: async () => ({ sessions: [] }),
     open: async (target) => ({
       type: "opened",
@@ -344,7 +344,7 @@ test("narrow picker retains exact manual ID on refusal and rejects a mismatched 
   const id = "External/Case Sensitive:007"
   const requests: Parameters<ExternalSessionSource["open"]>[0][] = []
   const source = externalSource({
-    harnesses: [{ id: "manual", label: "Manual CLI", canList: false }],
+    harnesses: [{ id: "manual", label: "Manual CLI", canList: false, canOpen: true }],
     list: async () => {
       throw new Error("must not list")
     },
@@ -489,8 +489,8 @@ const sdkListPath = `${sdkCatalogPath}/list`
 const sdkScope = { directory, projectID: "proj_test", workspaceID: null }
 const sdkExactID = "  External/Case Sensitive:007  "
 
-function sdkCatalog(name: string, location = sdkScope, listing = false) {
-  return json({ location, data: { adapters: [{ id: "sdk-fixture", name, exactID: true, listing }] } })
+function sdkCatalog(name: string, location = sdkScope, listing = false, exactID = true) {
+  return json({ location, data: { adapters: [{ id: "sdk-fixture", name, exactID, listing }] } })
 }
 
 const sdkPage = (sessions: { externalSessionID: string; title?: string }[], nextCursor?: string, location = sdkScope) =>
@@ -617,6 +617,152 @@ test("SDK catalog without eligible adapters keeps the staged external tab hidden
   setup.app.mockInput.pressKey("t", { ctrl: true })
   await setup.app.renderOnce()
   expect(setup.app.captureCharFrame()).not.toContain("Choose a harness")
+})
+
+test.each([100, 44])("browse-only Codex stays visible beside manual-only Antigravity at width %i", async (width) => {
+  const traffic: { path: string; method: string; body?: unknown }[] = []
+  const cursor = "  fixture Next/#  "
+  const record = { externalSessionID: "  Exact/Fixture:007  ", title: "Codex first" }
+  const manualID = "  Fixture/Exact:002  "
+  await using setup = await renderSessionList(
+    [],
+    async (url, request) => {
+      if (!url.pathname.startsWith(sdkCatalogPath)) return
+      expect([...url.searchParams]).toEqual([["directory", directory]])
+      const body = request.method === "POST" ? await request.json() : undefined
+      traffic.push({ path: url.pathname, method: request.method, body })
+      if (url.pathname === sdkCatalogPath)
+        return json({
+          location: sdkScope,
+          data: {
+            adapters: [
+              { id: "codex-acp", name: "Codex ACP", exactID: false, listing: true },
+              { id: "antigravity", name: "Antigravity", exactID: true, listing: false },
+            ],
+          },
+        })
+      if (url.pathname === sdkListPath)
+        return json({
+          location: sdkScope,
+          data: {
+            adapterID: "codex-acp",
+            sessions: body?.cursor
+              ? [{ ...record, externalSessionID: "follow-up", title: "Codex follow-up" }]
+              : [record],
+            nextCursor: body?.cursor ? undefined : cursor,
+          },
+        })
+      if (url.pathname === sdkOpenPath)
+        return json({
+          location: sdkScope,
+          data: {
+            sessionID: "ses_manual_wrapper",
+            adapterID: "antigravity",
+            externalSessionID: manualID,
+            readOnly: true,
+            history: "unavailable",
+          },
+        })
+    },
+    { externalCatalog: true, width },
+  )
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  const chooser = await app.waitForFrame((frame) => frame.includes("Codex ACP") && frame.includes("Antigravity"))
+  expect(chooser).toContain("Choose a harness")
+  app.mockInput.pressEnter()
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Codex first"),
+  )
+  app.mockInput.pressKey("e", { ctrl: true })
+  app.mockInput.pressEnter()
+  await app.renderOnce()
+  const browse = app.captureCharFrame()
+  expect(browse).toContain("New restores are unavailable")
+  expect(browse).not.toContain("Enter session ID")
+  expect(browse).not.toContain("Open existing session")
+  expect(browse).toContain("Codex first")
+  await app.mockInput.typeText("follow-up")
+  await app.waitForFrame((frame) => frame.includes("No matching sessions"))
+  app.mockInput.pressKey("o", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Codex follow-up"))
+  app.mockInput.pressEnter()
+  app.mockInput.pressKey("g", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("No matching sessions"))
+  expect(traffic.map((item) => item.path)).toEqual([
+    sdkCatalogPath,
+    sdkListPath,
+    sdkListPath,
+    sdkCatalogPath,
+    sdkListPath,
+  ])
+  app.mockInput.pressKey("b", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Choose a harness"),
+  )
+  await app.mockInput.typeText("Antigravity")
+  await app.waitForFrame((frame) => frame.includes("Antigravity") && !frame.includes("Codex ACP"))
+  app.mockInput.pressEnter()
+  const manual = await app.waitForFrame((frame) => frame.includes("does not list"))
+  expect(manual).toContain("Enter session ID")
+  expect(manual).not.toContain("New restores are unavailable")
+  app.mockInput.pressKey("e", { ctrl: true })
+  await app.waitFor(
+    () =>
+      app.renderer.currentFocusedRenderable instanceof InputRenderable &&
+      app.captureCharFrame().includes("Review exact ID"),
+  )
+  await app.mockInput.typeText(manualID)
+  app.mockInput.pressEnter()
+  const review = await app.waitForFrame((frame) => frame.includes("Open existing session"))
+  expect(review).toContain(manualID.trim())
+  expect(traffic.some((record) => record.path === sdkOpenPath)).toBe(false)
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Verified OpenCode session"))
+  expect(traffic.filter((record) => record.method === "POST")).toEqual([
+    { path: sdkListPath, method: "POST", body: { adapterID: "codex-acp" } },
+    { path: sdkListPath, method: "POST", body: { adapterID: "codex-acp", cursor } },
+    { path: sdkListPath, method: "POST", body: { adapterID: "codex-acp" } },
+    { path: sdkOpenPath, method: "POST", body: { adapterID: "antigravity", externalSessionID: manualID } },
+  ])
+})
+
+test("refresh removes manual entry and row review when exact-ID restore is revoked", async () => {
+  let catalogs = 0
+  let opens = 0
+  await using setup = await renderSessionList(
+    [],
+    (url) => {
+      if (url.pathname === sdkCatalogPath) return sdkCatalog("SDK Listing CLI", sdkScope, true, ++catalogs === 1)
+      if (url.pathname === sdkListPath) return sdkPage([{ externalSessionID: sdkExactID, title: "Listed session" }])
+      if (url.pathname === sdkOpenPath) {
+        opens++
+        return json(sdkBinding("ses_unexpected"))
+      }
+    },
+    { externalCatalog: true },
+  )
+  const app = setup.app
+  await app.waitForFrame((frame) => frame.includes("External harnesses"))
+  app.mockInput.pressKey("t", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Choose a harness"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Listed session") && frame.includes("Enter session ID"))
+  app.mockInput.pressKey("g", { ctrl: true })
+  const revoked = await app.waitForFrame(
+    (frame) => frame.includes("Listed session") && frame.includes("New restores are unavailable"),
+  )
+  expect(revoked).not.toContain("Enter session ID")
+  app.mockInput.pressKey("e", { ctrl: true })
+  app.mockInput.pressEnter()
+  await app.renderOnce()
+  expect(app.captureCharFrame()).not.toContain("Open existing session")
+  expect(opens).toBe(0)
 })
 
 test.each([100, 44])("SDK listing distinguishes colliding same-title IDs across pages at width %i", async (width) => {

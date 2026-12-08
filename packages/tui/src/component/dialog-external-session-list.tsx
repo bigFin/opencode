@@ -6,7 +6,7 @@ import { DialogSelect } from "../ui/dialog-select"
 import { Locale } from "../util/locale"
 
 type Scope = { server: string; project: string }
-type Harness = { id: string; label: string; canList: boolean }
+type Harness = { id: string; label: string; canList: boolean; canOpen: boolean }
 type Session = { id: string; title?: string; updated?: string }
 type Target = Scope & { harnessID: string; externalID: string }
 export type ExternalSessionBinding = Target & {
@@ -97,6 +97,7 @@ function DialogHarnessSessions(props: {
   const requests = new AbortController()
   const signal = requests.signal
   const canList = () => props.harness.canList && props.source.list !== undefined
+  const canOpen = () => props.harness.canOpen
   onCleanup(() => requests.abort())
 
   async function load(cursor?: string, refresh?: true) {
@@ -129,7 +130,7 @@ function DialogHarnessSessions(props: {
   onMount(() => void load())
 
   function review(id: string) {
-    if (!id.trim()) return
+    if (!canOpen() || listing() || !id.trim()) return
     setReviewFrom(mode() === "manual" ? "manual" : "list")
     setTarget(id)
     setOpenError(undefined)
@@ -138,7 +139,7 @@ function DialogHarnessSessions(props: {
 
   async function open() {
     const externalID = target()
-    if (opening() || binding() || externalID === undefined) return
+    if (!canOpen() || listing() || opening() || binding() || externalID === undefined) return
     const request = { ...props.source.scope, harnessID: props.harness.id, externalID }
     setOpening(true)
     setOpenError(undefined)
@@ -180,8 +181,14 @@ function DialogHarnessSessions(props: {
   })
   const listStatus = () => {
     if (listing()) return "Loading sessions…"
-    if (listError()) return "Could not list sessions. Refresh or enter an exact ID."
-    if (!canList()) return "This harness does not list sessions. Enter an exact ID."
+    if (listError())
+      return canOpen()
+        ? "Could not list sessions. Refresh or enter an exact ID."
+        : "Could not list sessions. Try refreshing."
+    if (!canList())
+      return canOpen()
+        ? "This harness does not list sessions. Enter an exact ID."
+        : "This harness does not list sessions."
     return "No sessions in this project"
   }
   const back = { bind: "ctrl+b", title: "Back", group: "Dialog" } as const
@@ -190,7 +197,7 @@ function DialogHarnessSessions(props: {
   }
   Keymap.createLayer(() => ({
     mode: "modal",
-    enabled: mode() === "review" && !binding(),
+    enabled: canOpen() && mode() === "review" && !binding(),
     commands: [
       { ...back, run: backToInput },
       { id: "dialog.select.submit", title: "Open existing session", group: "Dialog", run: () => void open() },
@@ -199,10 +206,10 @@ function DialogHarnessSessions(props: {
 
   return (
     <Show
-      when={mode() === "review"}
+      when={canOpen() && mode() === "review"}
       fallback={
         <Show
-          when={mode() === "manual"}
+          when={canOpen() && mode() === "manual"}
           fallback={
             <DialogSelect
               title={props.harness.label}
@@ -219,11 +226,15 @@ function DialogHarnessSessions(props: {
                 const id = selected()
                 if (id !== undefined) ref.moveTo(id)
               }}
-              onSelect={(option) => {
-                if (listing()) return
-                setSelected(option.value)
-                review(option.value)
-              }}
+              onSelect={
+                canOpen()
+                  ? (option) => {
+                      if (listing()) return
+                      setSelected(option.value)
+                      review(option.value)
+                    }
+                  : undefined
+              }
               bindings={[{ ...back, run: props.onBack }]}
               footerHints={[{ title: "harnesses", label: "ctrl+b" }]}
               actions={[
@@ -232,7 +243,11 @@ function DialogHarnessSessions(props: {
                   title: "Enter session ID",
                   bind: "ctrl+e",
                   selection: "none",
-                  onTrigger: () => setMode("manual"),
+                  hidden: !canOpen(),
+                  disabled: listing(),
+                  onTrigger: () => {
+                    if (canOpen() && !listing()) setMode("manual")
+                  },
                 },
                 {
                   command: "dialog.external_session.refresh",
@@ -257,9 +272,17 @@ function DialogHarnessSessions(props: {
               emptyView={<ExternalStatus message={listStatus()} error={listError()} />}
               noMatchView={<ExternalStatus message={sessions().length ? "No matching sessions" : listStatus()} />}
               footer={
-                sessions().length && (listing() || listError()) ? (
-                  <ExternalStatus message={listStatus()} error={listError()} inset={0} />
-                ) : undefined
+                <>
+                  <Show when={!canOpen()}>
+                    <ExternalStatus
+                      message="New restores are unavailable for this harness. Find already restored sessions in OpenCode."
+                      inset={0}
+                    />
+                  </Show>
+                  <Show when={sessions().length > 0 && (listing() || listError())}>
+                    <ExternalStatus message={listStatus()} error={listError()} inset={0} />
+                  </Show>
+                </>
               }
             />
           }

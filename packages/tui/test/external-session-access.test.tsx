@@ -315,6 +315,68 @@ test("opt-in picker adopts only the returned wrapper ID, then rechecks it after 
   }
 })
 
+test("browse-only Codex leaves existing local wrappers reopenable without contacting external open", async () => {
+  const external: string[] = []
+  const sessionWrites: string[] = []
+  let wrapperReads = 0
+  const wrapper = session(wrapperID, "Saved Codex wrapper", true)
+  await using setup = await createAppFixture({
+    config: { ...config, experimental: { external_session_restore: true }, tabs: { mode: "off" } },
+    height: 36,
+    fetch: (url, request) => {
+      if (writes(url.pathname, request)) sessionWrites.push(url.pathname)
+      if (url.pathname.startsWith(endpoint)) external.push(`${request.method} ${url.pathname}`)
+      if (url.pathname === endpoint)
+        return json({
+          location: scope,
+          data: { adapters: [{ id: "codex-acp", name: "Codex ACP", exactID: false, listing: true }] },
+        })
+      if (url.pathname === `${endpoint}/list`)
+        return json({
+          location: scope,
+          data: {
+            adapterID: "codex-acp",
+            sessions: [{ externalSessionID: externalID, title: "External listing row" }],
+          },
+        })
+      if (url.pathname === `/api/session/${wrapperID}` && request.method === "GET") {
+        wrapperReads++
+        return json({ data: wrapper })
+      }
+      if (url.pathname === `/api/session/${wrapperID}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session") return json({ data: [wrapper], cursor: {} })
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes("commands"))
+  setup.mockInput.pressKey("p", { ctrl: true })
+  await setup.waitFor(() => setup.renderer.currentFocusedRenderable instanceof InputRenderable)
+  await setup.mockInput.typeText("Switch session")
+  await setup.waitForFrame((frame) => frame.includes("Switch session"))
+  setup.mockInput.pressEnter()
+  const picker = (frame: string) => frame.includes("Saved Codex wrapper") && frame.includes("External harnesses")
+  await setup.waitForFrame(picker)
+  setup.mockInput.pressKey("t", { ctrl: true })
+  await setup.waitForFrame((frame) => frame.includes("Choose a harness"))
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame(
+    (frame) => frame.includes("External listing row") && frame.includes("New restores are unavailable"),
+  )
+  setup.mockInput.pressEnter()
+  setup.mockInput.pressKey("e", { ctrl: true })
+  await setup.renderOnce()
+  expect(setup.captureCharFrame()).not.toContain("Open existing session")
+  expect(wrapperReads).toBe(0)
+  setup.mockInput.pressKey("t", { ctrl: true })
+  await setup.waitForFrame(picker)
+  setup.mockInput.pressEnter()
+  const reopened = await setup.waitForFrame((frame) => frame.includes("Read-only external session"))
+  expect(reopened).toContain(wrapperID)
+  expect(wrapperReads).toBeGreaterThan(0)
+  await tryComposer(setup)
+  expect(external).toEqual([`GET ${endpoint}`, `POST ${endpoint}/list`])
+  expect(sessionWrites).toEqual([])
+})
+
 test.each([
   { id: nativeID, readOnly: false },
   { id: wrapperID, readOnly: true },

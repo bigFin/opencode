@@ -53,7 +53,7 @@ test("uses the selected SDK for manual-only catalog and open; the exact ID survi
   const other = transport("other")
   const signal = new AbortController().signal
   const source = await ready(() => selected.context, signal)
-  expect(source.harnesses).toEqual([{ id: adapter.id, label: adapter.name, canList: false }])
+  expect(source.harnesses).toEqual([{ id: adapter.id, label: adapter.name, canList: false, canOpen: true }])
   expect(source.list).toBeUndefined()
   expect(await source.open(target, signal)).toEqual({
     type: "opened",
@@ -113,6 +113,10 @@ test("refuses an explicit workspace and invalid exact IDs without dispatch; empt
     json({ location, data: { adapters: [{ ...adapter, listing: "true" }] } }),
   )
   expect(await loadExternalSessionCatalog(() => malformed.context, signal)).toEqual({ type: "invalid-catalog" })
+  const malformedOpen = transport("malformed", () =>
+    json({ location, data: { adapters: [{ ...adapter, exactID: "false" }] } }),
+  )
+  expect(await loadExternalSessionCatalog(() => malformedOpen.context, signal)).toEqual({ type: "invalid-catalog" })
 })
 
 const listPath = `${catalogPath}/list`
@@ -135,6 +139,42 @@ const page = {
     nextCursor: cursor,
   },
 }
+
+test("a browse-only catalog permits listing but blocks open before the SDK dispatches", async () => {
+  const selected = transport("selected", (url) =>
+    json(
+      url.pathname === catalogPath
+        ? { location, data: { adapters: [{ ...adapter, exactID: false, listing: true }] } }
+        : page,
+    ),
+  )
+  const signal = new AbortController().signal
+  const source = await ready(() => selected.context, signal)
+  expect(source.harnesses).toEqual([{ id: adapter.id, label: adapter.name, canList: true, canOpen: false }])
+  expect(await source.list!(request, signal)).toEqual({
+    sessions: [{ id: externalID, title: "Same title" }],
+    next: cursor,
+  })
+  expect(await source.open(target, signal)).toEqual({ type: "unsupported" })
+  expect(selected.seen.map((call) => call.url.pathname)).toEqual([catalogPath, listPath])
+})
+
+test("refresh revokes exact-ID restore without revoking listing", async () => {
+  let exactID = true
+  const selected = transport("selected", (url) =>
+    json(
+      url.pathname === catalogPath ? { location, data: { adapters: [{ ...adapter, exactID, listing: true }] } } : page,
+    ),
+  )
+  const signal = new AbortController().signal
+  const source = await ready(() => selected.context, signal)
+  expect(source.harnesses[0]?.canOpen).toBe(true)
+  exactID = false
+  expect((await source.list!({ ...request, refresh: true }, signal)).sessions[0]?.id).toBe(externalID)
+  expect(source.harnesses[0]?.canOpen).toBe(false)
+  expect(await source.open(target, signal)).toEqual({ type: "unsupported" })
+  expect(selected.seen.map((call) => call.url.pathname)).toEqual([catalogPath, catalogPath, listPath])
+})
 
 test("uses the selected SDK, exact Location and cursor; never lists a manual adapter or opens", async () => {
   const selected = transport("selected", (url) => json(url.pathname === catalogPath ? listingCatalog : page))
