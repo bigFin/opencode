@@ -1,13 +1,15 @@
-import { Match, Show, Switch } from "solid-js"
+import { type ComponentProps, Match, Show, Switch } from "solid-js"
 import { Keymap } from "../context/keymap"
 import type { SessionAccess } from "../context/session-access"
 import { useTheme } from "../context/theme"
+import { ExternalFirstSend } from "./external-first-send"
 
 export function SessionAccessScreen(props: {
   status: SessionAccess
   sessionID: string
   binding?: { harness: string; externalID: string }
   onRetry: () => void
+  firstSend?: ComponentProps<typeof ExternalFirstSend>
 }) {
   const theme = useTheme()
   const retryable = () => props.status.type === "failed" || props.status.type === "unverified"
@@ -53,9 +55,17 @@ export function SessionAccessScreen(props: {
               <text fg={theme.text.muted} wrapMode="word">
                 Earlier messages aren’t shown. The harness still has its conversation context.
               </text>
-              <text fg={theme.text.muted} wrapMode="word">
-                Sending from this view is unavailable.
-              </text>
+              <Show
+                when={props.firstSend}
+                keyed
+                fallback={
+                  <text fg={theme.text.muted} wrapMode="word">
+                    Sending from this view is unavailable.
+                  </text>
+                }
+              >
+                {(firstSend) => <ExternalFirstSend {...firstSend} />}
+              </Show>
             </>
           )}
         </Match>

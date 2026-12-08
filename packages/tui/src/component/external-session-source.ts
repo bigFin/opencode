@@ -105,7 +105,15 @@ export async function loadExternalSessionCatalog(
               binding.history !== "unavailable"
             )
               return { type: "invalid-binding" }
-            return { type: "opened", binding: { ...target, sessionID: binding.sessionID, history: binding.history } }
+            return {
+              type: "opened",
+              binding: {
+                ...target,
+                projectID: context.projectID,
+                sessionID: binding.sessionID,
+                history: binding.history,
+              },
+            }
           } catch (cause) {
             return selected(requestSignal) ? failure(cause) : { type: "stale" }
           }

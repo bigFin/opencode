@@ -8,7 +8,11 @@ type Scope = { server: string; project: string }
 type Harness = { id: string; label: string; canList: boolean }
 type Session = { id: string; title?: string; updated?: string }
 type Target = Scope & { harnessID: string; externalID: string }
-export type ExternalSessionBinding = Target & { sessionID: string; history: "available" | "unavailable" }
+export type ExternalSessionBinding = Target & {
+  sessionID: string
+  projectID?: string
+  history: "available" | "unavailable"
+}
 export type ExternalOpenFailure = { type: keyof typeof openErrors }
 type OpenResult = { type: "opened"; binding: ExternalSessionBinding } | ExternalOpenFailure
 

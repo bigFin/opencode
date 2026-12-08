@@ -57,7 +57,7 @@ test("uses the selected SDK for both operations; the DTO has no list route and t
   expect(source.list).toBeUndefined()
   expect(await source.open(target, signal)).toEqual({
     type: "opened",
-    binding: { ...target, sessionID: opened.data.sessionID, history: "unavailable" },
+    binding: { ...target, projectID: location.projectID, sessionID: opened.data.sessionID, history: "unavailable" },
   })
   expect(other.seen).toEqual([])
   expect(

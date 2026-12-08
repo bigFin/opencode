@@ -81,6 +81,11 @@ import { DialogHelp } from "./ui/dialog-help"
 import { DialogAgent } from "./component/dialog-agent"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { SessionAccessScreen } from "./component/session-access-screen"
+import {
+  createFirstSendAttempt,
+  type ExternalFirstSendCapability,
+  type FirstSendDestination,
+} from "./component/external-first-send"
 import { DialogOpen, DialogOpenKey, moveOpenSession } from "./component/dialog-open"
 import { SessionTabs } from "./component/session-tabs"
 import { clampSessionTabsWidth, sessionTabsFitVertically, SESSION_SIDEBAR_WIDTH } from "./ui/layout"
@@ -202,6 +207,8 @@ export type TuiInput = {
     }
   }
   args: Args
+  /** Staged UI seam. No production caller or transport is installed. */
+  externalFirstSend?: (destination: FirstSendDestination) => ExternalFirstSendCapability | undefined
   config: Config.Interface
   updater?: UpdateSource
   packages: PackageSource
@@ -448,7 +455,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                                   packages={input.packages}
                                                                                   directories={pluginDirectories}
                                                                                 >
-                                                                                  <App />
+                                                                                  <App
+                                                                                    externalFirstSend={
+                                                                                      input.externalFirstSend
+                                                                                    }
+                                                                                  />
                                                                                 </PluginProvider>
                                                                               </MediaProvider>
                                                                             </PanelProvider>
@@ -503,7 +514,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   })
 })
 
-function App() {
+function App(props: Pick<TuiInput, "externalFirstSend">) {
   const app = useTuiApp()
   const startup = useTuiStartup()
   const config = useConfig()
@@ -558,7 +569,19 @@ function App() {
   const ordinarySession = createMemo(sessionAccess.ordinary)
   const externalRestoreEnabled = () =>
     sessionAccess.supported() && flagEnabled("external_session_restore", config.data.experimental, app.channel)
-  const bindings = new Map<string, { selected: () => boolean; project: string; harness: string; externalID: string }>()
+  const bindings = new Map<
+    string,
+    {
+      selected: () => boolean
+      server: string
+      project: string
+      projectID?: string
+      adapterID: string
+      harness: string
+      externalID: string
+    }
+  >()
+  const firstSendAttempts = new Map<string, ReturnType<typeof createFirstSendAttempt>>()
   createEffect(
     on(ordinarySession, (_, previous) => {
       if (previous && dialog.stack.length > 0) dialog.clear()
@@ -844,7 +867,10 @@ function App() {
                   rememberReadOnly(binding.sessionID)
                   bindings.set(binding.sessionID, {
                     selected: sessionAccess.connectionGuard(),
+                    server: binding.server,
                     project: binding.project,
+                    projectID: binding.projectID,
+                    adapterID: binding.harnessID,
                     harness,
                     externalID: binding.externalID,
                   })
@@ -1542,6 +1568,55 @@ function App() {
                         )
                           return binding
                       }
+                      const firstSend = createMemo(() => {
+                        if (!props.externalFirstSend || !externalRestoreEnabled()) return
+                        const target = binding()
+                        const access = status()
+                        const server = URL.parse(client.url ?? "")
+                        if (
+                          !target ||
+                          !target.server.trim() ||
+                          server?.origin !== target.server ||
+                          server.username ||
+                          server.password ||
+                          access.type !== "read-only" ||
+                          !target.projectID ||
+                          access.info.projectID !== target.projectID ||
+                          location.ref?.directory !== target.project ||
+                          location.ref.workspaceID !== undefined
+                        )
+                          return
+                        const destination = Object.freeze({
+                          server: server.href,
+                          projectID: target.projectID,
+                          directory: target.project,
+                          adapterID: target.adapterID,
+                          externalSessionID: target.externalID,
+                          sessionID,
+                        })
+                        const capability = props.externalFirstSend(destination)
+                        if (!capability) return
+                        const key = JSON.stringify([
+                          destination.server,
+                          destination.projectID,
+                          destination.directory,
+                          destination.adapterID,
+                          destination.externalSessionID,
+                        ])
+                        let attempt = firstSendAttempts.get(key)
+                        if (!attempt) firstSendAttempts.set(key, (attempt = createFirstSendAttempt()))
+                        const selected = {
+                          destination,
+                          harness: target.harness,
+                          capability,
+                          attempt,
+                          current: (): boolean =>
+                            route.data.type === "session" &&
+                            route.data.sessionID === sessionID &&
+                            firstSend() === selected,
+                        }
+                        return selected
+                      })
                       return (
                         <Show
                           when={ordinarySession()?.id === sessionID}
@@ -1551,6 +1626,7 @@ function App() {
                               sessionID={sessionID}
                               binding={binding()}
                               onRetry={sessionAccess.retry}
+                              firstSend={firstSend()}
                             />
                           }
                         >
