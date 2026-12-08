@@ -13,6 +13,15 @@ const send = (frame: object) => process.stdout.write(body(frame) + "\n")
 const replay = { method: "session/update", params: { sessionId: first, update: { title: preview } } }
 const legacy = { method: "_auth/status_update", params: { authStatus: { kind: "none", label: preview } } }
 const status = { method: "auth/status_update", params: { state: "not_required" } }
+const gatewayLegacy = {
+  method: "_auth/status_update",
+  params: { authStatus: { kind: "gateway", label: "Custom model gateway", detail: "proof" } },
+}
+const gatewayAccount = { label: "Custom model gateway", active: true, description: "proof" }
+const gatewayModern = {
+  method: "auth/status_update",
+  params: { state: "authenticated", accounts: [gatewayAccount] },
+}
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line)
@@ -23,6 +32,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const result = {
       protocolVersion: mode === "protocol" ? 2 : 1,
       agentInfo: { name: "@agentclientprotocol/codex-acp", version: mode === "pin" ? "2.12.0" : "2.13.0" },
+      agentCapabilities: { _meta: { authStatus: mode === "gateway-unadvertised" ? undefined : {} } },
       _meta: {
         sessionRead: { supported: true },
         codexSessionReadScope:
@@ -35,7 +45,10 @@ for await (const line of createInterface({ input: process.stdin })) {
                 : { version: 1 },
       },
     }
-    if (mode === "status-coalesced") {
+    if (mode === "gateway-early") send(gatewayLegacy)
+    if (mode === "gateway-coalesced") {
+      process.stdout.write(body({ id, result }) + "\n" + body(gatewayLegacy) + "\n")
+    } else if (mode === "status-coalesced") {
       // The init reply and a passive status can share a pipe chunk.
       process.stdout.write(body({ id, result }) + "\n" + body(legacy) + "\n")
     } else if (mode === "preanswered") {
@@ -44,6 +57,58 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   if (method !== "_session/verifyReadScope") throw new Error("Unexpected fixture wire method")
+  switch (mode) {
+    case "gateway-coalesced":
+      send(gatewayModern)
+      break
+    case "gateway-unadvertised":
+    case "gateway-unopted":
+      send(gatewayLegacy)
+      break
+    case "gateway-callback":
+      send({ ...gatewayModern, id: null })
+      break
+    case "gateway-legacy-extra":
+      send({
+        ...gatewayLegacy,
+        params: { authStatus: { ...gatewayLegacy.params.authStatus, account: { email: preview } } },
+      })
+      break
+    case "gateway-legacy-long":
+      send({ ...gatewayLegacy, params: { authStatus: { ...gatewayLegacy.params.authStatus, detail: "x".repeat(65) } } })
+      break
+    case "gateway-modern-extra":
+      send({ ...gatewayModern, params: { ...gatewayModern.params, accounts: [{ ...gatewayAccount, email: preview }] } })
+      break
+    case "gateway-modern-multiple":
+      send({ ...gatewayModern, params: { ...gatewayModern.params, accounts: [gatewayAccount, gatewayAccount] } })
+      break
+    case "gateway-modern-other":
+      send({
+        ...gatewayModern,
+        params: { ...gatewayModern.params, accounts: [{ ...gatewayAccount, description: preview }] },
+      })
+      break
+    case "gateway-modern-inactive":
+      send({ ...gatewayModern, params: { ...gatewayModern.params, accounts: [{ ...gatewayAccount, active: false }] } })
+      break
+    case "gateway-mixed":
+      send(gatewayLegacy)
+      send(status)
+      break
+    case "gateway-duplicate":
+      send(gatewayLegacy)
+      send(gatewayLegacy)
+      break
+    case "gateway-late":
+      process.stdout.write(body({ id, result: { verified: true } }) + "\n" + body(gatewayModern) + "\n")
+      continue
+    case "gateway-no-scope":
+      send(gatewayLegacy)
+      send(gatewayModern)
+      reply({})
+      continue
+  }
   if (mode === "timeout") {
     await Bun.sleep(60_000)
     break

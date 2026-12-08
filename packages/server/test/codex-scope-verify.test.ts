@@ -14,6 +14,7 @@ import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
 
 const adapterID = Provider.ID.make("codex-scope-fixture")
+const withoutGateway = Provider.ID.make("codex-scope-without-gateway")
 const externalSessionID = "Opaque:Scope/Selected-A"
 const otherID = "opaque:Scope/Selected-B"
 const preview = "synthetic-indexed-preview-must-not-escape"
@@ -38,6 +39,13 @@ test(
         name: "Codex scope recording fixture",
         providerID: adapterID,
         restoreOnly: true,
+        verifyRead: (cwd, signal, id) =>
+          verifyReadScope([process.execPath, agent, root], cwd, id, signal, { providerID: "proof" }),
+      } satisfies AcpBackend.ExistingDescriptor & { readonly restoreOnly: true }
+      const noGateway = {
+        ...fixture,
+        id: withoutGateway,
+        providerID: withoutGateway,
         verifyRead: (cwd, signal, id) => verifyReadScope([process.execPath, agent, root], cwd, id, signal),
       } satisfies AcpBackend.ExistingDescriptor & { readonly restoreOnly: true }
       const host = yield* serveRoutes(
@@ -47,7 +55,7 @@ test(
             claude: false,
             content: JSON.stringify({
               experimental: { external_session_restore: true, external_session_first_send: true, antigravity: false },
-              providers: { [adapterID]: { package: "" } },
+              providers: { [adapterID]: { package: "" }, [withoutGateway]: { package: "" } },
             }),
           },
           database: { path: ":memory:" },
@@ -55,7 +63,7 @@ test(
           fs: { filewatcher: false },
           models: { fetch: false },
         },
-        [AcpBackend.node.replace(AcpBackend.layer([fixture]))],
+        [AcpBackend.node.replace(AcpBackend.layer([fixture, noGateway]))],
       )
       yield* host.pluginsLoaded(selected)
       yield* host.pluginsLoaded(other)
@@ -90,8 +98,8 @@ test(
           expect(body).not.toContain(stale)
           return { status: res.status, body: JSON.parse(body) }
         })
-      const open = (directory = selected, id = externalSessionID) =>
-        call("/open", directory, { adapterID, externalSessionID: id })
+      const open = (directory = selected, id = externalSessionID, adapter = adapterID) =>
+        call("/open", directory, { adapterID: adapter, externalSessionID: id })
       const methods = {
         init: {
           method: "initialize",
@@ -112,7 +120,7 @@ test(
       const before = yield* db.select().from(EventTable).all()
       expect(yield* call("", selected)).toMatchObject({
         status: 200,
-        body: { data: { adapters: [{ id: adapterID, exactID: true, listing: false }] } },
+        body: { data: { adapters: [adapterID, withoutGateway].map((id) => ({ id, exactID: true, listing: false })) } },
       })
       expect(yield* wire).toEqual([])
       const generic = {
@@ -128,9 +136,16 @@ test(
       expect(yield* open(selected, externalSessionID + " ")).toEqual(generic)
       yield* checked(0, [])
       for (const [scenario, count] of [
-        ...["unadvertised", "pin", "protocol", "version", "extension-extra", "early", "preanswered"].map(
-          (name) => [name, 1] as const,
-        ),
+        ...[
+          "unadvertised",
+          "pin",
+          "protocol",
+          "version",
+          "extension-extra",
+          "early",
+          "preanswered",
+          "gateway-early",
+        ].map((name) => [name, 1] as const),
         ...[
           "refused",
           "malformed-refusal",
@@ -153,18 +168,34 @@ test(
           "duplicate-fields",
           "bad-exit",
           "timeout",
+          "gateway-unadvertised",
+          "gateway-unopted",
+          "gateway-callback",
+          "gateway-legacy-extra",
+          "gateway-legacy-long",
+          "gateway-modern-extra",
+          "gateway-modern-multiple",
+          "gateway-modern-other",
+          "gateway-modern-inactive",
+          "gateway-mixed",
+          "gateway-duplicate",
+          "gateway-late",
+          "gateway-no-scope",
         ].map((name) => [name, 2] as const),
       ]) {
         yield* mode(scenario)
         const start = (yield* wire).length
-        expect({ scenario, reply: yield* open() }).toEqual({ scenario, reply: generic })
+        expect({
+          scenario,
+          reply: yield* open(selected, externalSessionID, scenario === "gateway-unopted" ? withoutGateway : adapterID),
+        }).toEqual({ scenario, reply: generic })
         yield* checked(start, [methods.init, methods.verify(selected, externalSessionID)].slice(0, count))
       }
       expect(yield* db.select().from(SessionTable).all()).toEqual([])
       expect(yield* db.select().from(EventTable).all()).toEqual(before)
       expect(yield* db.select().from(KVTable).all()).toEqual([])
 
-      yield* mode("status-coalesced")
+      yield* mode("gateway-coalesced")
       const start = (yield* wire).length
       const opened = yield* open(selected + "/.")
       expect(opened).toMatchObject({
@@ -185,6 +216,7 @@ test(
       const differentScope = (yield* wire).length
       expect(yield* open(other)).toEqual(generic)
       yield* checked(differentScope, [methods.init, methods.verify(other, externalSessionID)])
+      yield* mode("status-coalesced")
       const secondStart = (yield* wire).length
       const second = yield* open(selected, otherID)
       expect(second).toMatchObject({

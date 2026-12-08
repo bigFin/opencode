@@ -17,8 +17,7 @@ const decodePin = Schema.decodeUnknownOption(
 )
 const decodeCapability = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Literal(capability.version) }))
 const decodeSuccess = Schema.decodeUnknownOption(Schema.Struct({ verified: Schema.Literal(true) }))
-// Only the pinned fixture's logged-out, connection-level status messages
-// are allowed. Discard them; do not expose identity or status text.
+// Connection-level display status, never authorization or scope evidence.
 const auth = {
   "_auth/status_update": Schema.decodeUnknownOption(
     Schema.Struct({
@@ -34,6 +33,27 @@ const auth = {
 const exact = { onExcessProperty: "error" } as const
 const refused = () => new RestoreRejection("refused", "ACP could not verify the exact session scope")
 
+const decodeStatusAdvertisement = Schema.decodeUnknownOption(
+  Schema.Struct({ agentCapabilities: Schema.Struct({ _meta: Schema.Struct({ authStatus: Schema.Unknown }) }) }),
+)
+function gatewayStatus(providerID: string) {
+  // Codex ACP 2.13.0 AuthStatusMeta.ts: gatewayStatus / toAcpAuthStatus.
+  // Only the named provider form used by the qualified fixture is permitted.
+  const label = Schema.Literal("Custom model gateway")
+  const provider = Schema.Literal(providerID)
+  return {
+    "_auth/status_update": Schema.decodeUnknownOption(
+      Schema.Struct({ authStatus: Schema.Struct({ kind: Schema.Literal("gateway"), label, detail: provider }) }),
+    ),
+    "auth/status_update": Schema.decodeUnknownOption(
+      Schema.Struct({
+        state: Schema.Literal("authenticated"),
+        accounts: Schema.Tuple([Schema.Struct({ label, active: Schema.Literal(true), description: provider })]),
+      }),
+    ),
+  } as const
+}
+
 // A trusted descriptor must supply the qualified launcher. The wire pin and
 // opt-in ack alone confer no trust. Success is point-in-time indexed scope
 // evidence only, not history access, a writer lease, or send permission.
@@ -42,6 +62,7 @@ export async function verifyReadScope(
   cwd: string,
   sessionId: string,
   signal: AbortSignal,
+  gateway?: { readonly providerID: string },
 ): Promise<void> {
   if (
     !sessionId ||
@@ -58,7 +79,15 @@ export async function verifyReadScope(
   const canonical = await realpath(cwd).catch(() => undefined)
   // Do not silently change the bound Location to the target of a symlink.
   if (canonical !== cwd || !(await stat(cwd).catch(() => undefined))?.isDirectory()) throw refused()
+  const providerID = gateway?.providerID
+  if (
+    providerID !== undefined &&
+    (providerID.length > 64 || !/^[A-Za-z0-9]/.test(providerID) || /[^A-Za-z0-9._-]/.test(providerID))
+  )
+    throw refused()
   let initialized = false
+  let allowedGateway: ReturnType<typeof gatewayStatus> | undefined
+  let statusClass: "logged-out" | "gateway" | undefined
   const statuses = new Set<string>()
   await passiveExchange({
     command,
@@ -73,6 +102,13 @@ export async function verifyReadScope(
         const pin = decodePin(frame.result)
         if (Option.isNone(pin) || Option.isNone(decodeCapability(pin.value._meta.codexSessionReadScope, exact)))
           throw refused()
+        if (providerID !== undefined) {
+          const status = decodeStatusAdvertisement(frame.result)
+          if (Option.isSome(status)) {
+            const marker = status.value.agentCapabilities._meta.authStatus
+            if (object(marker) && Object.keys(marker).length === 0) allowedGateway = gatewayStatus(providerID)
+          }
+        }
         initialized = true
         return { method: "_session/verifyReadScope", params: { sessionId, cwd } }
       }
@@ -83,10 +119,17 @@ export async function verifyReadScope(
           "result" in frame ||
           !object(frame.params) ||
           (method !== "_auth/status_update" && method !== "auth/status_update") ||
-          statuses.has(method) ||
-          auth[method](frame.params, exact)._tag === "None"
+          statuses.has(method)
         )
           throw refused()
+        const kind =
+          auth[method](frame.params, exact)._tag === "Some"
+            ? "logged-out"
+            : allowedGateway?.[method](frame.params, exact)._tag === "Some"
+              ? "gateway"
+              : undefined
+        if (!kind || (statusClass && statusClass !== kind)) throw refused()
+        statusClass = kind
         statuses.add(method)
         return
       }
