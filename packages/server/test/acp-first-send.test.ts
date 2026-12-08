@@ -17,7 +17,7 @@ import { SessionInboxTable, SessionMessageTable } from "@opencode/core/session/s
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
-import { Context, Effect, Result } from "effect"
+import { Clock, Context, Effect, Result } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
@@ -30,6 +30,7 @@ const approved: AcpBackend.Descriptor = {
   command,
   connect,
   firstSend: true,
+  firstSendFlag: "codex_acp_first_send",
   loadTools: async () => unmappedTools,
   resolve: () => undefined,
   async connectExisting(cwd, client, signal, sessionId) {
@@ -51,7 +52,7 @@ const unapproved: AcpBackend.Descriptor = {
 }
 const draft = "  exact fixture draft\nwith a second line  "
 
-const project = Effect.gen(function* () {
+const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterSend = true) {
   const tmp = yield* tmpdirScoped()
   const directory = tmp.path
   const other = path.join(directory, "other")
@@ -60,7 +61,13 @@ const project = Effect.gen(function* () {
     Bun.write(
       path.join(directory, "opencode.json"),
       JSON.stringify({
-        experimental: { external_session_restore: true },
+        experimental: {
+          all_flags: true,
+          external_session_restore: true,
+          external_session_first_send: firstSend || undefined,
+          codex_acp_first_send: adapterSend || undefined,
+          antigravity: false,
+        },
         providers: {
           [approved.providerID]: { package: "", models: { fixed: {} } },
           [unapproved.providerID]: { package: "", models: { fixed: {} } },
@@ -79,9 +86,10 @@ const project = Effect.gen(function* () {
       .filter(Boolean)
       .map((line) => JSON.parse(line))
   })
-  const start = Effect.gen(function* () {
+  const start = Effect.fnUntraced(function* (password?: string) {
     const server = yield* serveRoutes(
       {
+        password,
         database: { path: path.join(directory, "first-send.sqlite") },
         events: { persist: true },
         config: { directory, claude: false },
@@ -103,17 +111,275 @@ const project = Effect.gen(function* () {
       (url: URL | RequestInfo, init?: RequestInit) => server.fetch(String(url), init),
       { preconnect: () => {} },
     )
-    const client = OpenCode.make({ baseUrl: "http://opencode.local", fetch })
+    const authorization = password ? `Basic ${btoa(`opencode:${password}`)}` : undefined
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch,
+      headers: authorization ? { authorization } : undefined,
+    })
     const open = (id: string, adapter = approved) =>
       Effect.promise(async () => {
         const request = { adapterID: adapter.id, externalSessionID: id }
         const binding = await client.experimental.externalSession.open({ ...request, directory })
         return { ...request, sessionID: Session.ID.make(binding.data.sessionID), text: draft }
       })
-    return { service, at, open, client, db: database.db }
+    return { service, at, open, client, db: database.db, server, authorization }
   })
-  return { directory, other, start, mode, wire }
+  return { directory, other, start: start(), startAuthenticated: start("fixture-only"), mode, wire }
 })
+const project = projectWithFlags()
+
+it.live("only exposes first-send HTTP capability for a gated, exact, approved wrapper", () =>
+  Effect.gen(function* () {
+    for (const [shared, adapter] of [
+      [false, true],
+      [true, false],
+      [true, true],
+    ]) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* projectWithFlags(shared, adapter)
+          const host = yield* fixture.start
+          const input = yield* host.open("Fixture:Gates ")
+          const opener = yield* host.open("Fixture:Unapproved", unapproved)
+          const api = host.client.experimental.externalSession
+          const capability = (item: typeof input) =>
+            Effect.promise(() =>
+              api.firstSendCapability({
+                directory: fixture.directory,
+                sessionID: item.sessionID,
+                adapterID: item.adapterID,
+                externalSessionID: item.externalSessionID,
+              }),
+            )
+          expect(yield* capability(input)).toEqual({ canSend: shared && adapter })
+          expect(yield* capability(opener)).toEqual({ canSend: false })
+          expect(yield* capability({ ...input, externalSessionID: input.externalSessionID.trimEnd() })).toEqual({
+            canSend: false,
+          })
+          if (!shared || !adapter)
+            expect(
+              yield* Effect.tryPromise(() => api.firstSendReview({ directory: fixture.directory, ...input })).pipe(
+                Effect.flip,
+              ),
+            ).toMatchObject({ cause: { _tag: "ExternalFirstSendUnavailableError" } })
+          yield* host.db.$client.unsafe("UPDATE session_v2 SET external_target = NULL WHERE id = ?", [input.sessionID])
+          expect(yield* capability(input)).toEqual({ canSend: false })
+          yield* host.db.$client.unsafe(
+            "UPDATE session_v2 SET external_target = ?, external_read_only = 0 WHERE id = ?",
+            [
+              exactTargetKey({
+                directory: fixture.directory,
+                backendID: input.adapterID,
+                sessionId: input.externalSessionID,
+              }),
+              input.sessionID,
+            ],
+          )
+          expect(yield* capability(input)).toEqual({ canSend: false })
+          expect((yield* fixture.wire).map((frame) => frame.method)).toEqual([
+            "initialize",
+            "session/resume",
+            "initialize",
+            "session/resume",
+          ])
+        }),
+      )
+    }
+  }),
+)
+
+it.live("serves exact first-send confirmation and durable recovery through authenticated HTTP routes", () =>
+  Effect.gen(function* () {
+    const fixture = yield* project
+    const saved = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* fixture.startAuthenticated
+        const input = yield* host.open("Fixture:HTTP/Exact ")
+        const { text, ...target } = input
+        const lost = yield* host.open("Fixture:HTTP/Lost ")
+        const { text: lostText, ...lostTarget } = lost
+        const live = yield* Clock.Clock
+        let time = live.currentTimeMillisUnsafe()
+        const clock: Clock.Clock = Object.assign(Object.create(live), {
+          currentTimeMillis: Effect.sync(() => time),
+          currentTimeMillisUnsafe: () => time,
+        })
+        const requestContext = Context.make(Clock.Clock, clock)
+        const listener = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 0,
+              fetch: (request) => host.server.handler(request, requestContext),
+            }),
+          ),
+          (listener) => Effect.promise(() => listener.stop(true)),
+        )
+        const call = (
+          method: "review" | "confirm" | "status" | "capability",
+          payload: object,
+          options?: { directory?: string; extra?: string; origin?: string; auth?: string },
+        ) =>
+          Effect.promise(async () => {
+            const url = new URL(`/api/experimental/external-session/first-send-${method}`, listener.url)
+            url.searchParams.set("directory", options?.directory ?? fixture.directory)
+            const response = await fetch(`${url}${options?.extra ?? ""}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: options?.auth ?? host.authorization!,
+                ...(options?.origin ? { origin: options.origin } : {}),
+              },
+              body: JSON.stringify(payload),
+            })
+            return {
+              status: response.status,
+              body: await response.json(),
+              cache: response.headers.get("cache-control"),
+            }
+          })
+        const review = (item: typeof input) =>
+          Effect.gen(function* () {
+            const response = yield* call("review", item)
+            expect(response).toEqual({
+              status: 200,
+              cache: "no-store",
+              body: { reviewID: expect.any(String), expiresAt: expect.any(Number) },
+            })
+            return { ...item, reviewID: response.body.reviewID as string }
+          })
+        const expectStatus = (target: object, body: object) =>
+          call("status", target).pipe(
+            Effect.tap((response) =>
+              Effect.sync(() => expect(response).toEqual({ status: 200, cache: "no-store", body })),
+            ),
+          )
+
+        for (const [method, payload] of [
+          ["capability", target],
+          ["status", target],
+          ["review", input],
+          ["confirm", { ...input, reviewID: crypto.randomUUID() }],
+        ] as const) {
+          expect(yield* call(method, payload, { auth: "" })).toMatchObject({ status: 401 })
+          expect(yield* call(method, payload, { auth: "Basic invalid" })).toMatchObject({ status: 401 })
+          expect(yield* call(method, payload, { origin: "https://wrong.invalid" })).toMatchObject({ status: 403 })
+        }
+        expect(yield* call("capability", target, { origin: listener.url.origin })).toMatchObject({
+          status: 200,
+          body: { canSend: true },
+        })
+        expect(yield* call("review", input, { directory: "relative" })).toMatchObject({ status: 400 })
+        expect(yield* call("review", input, { extra: "&directory=%2F" })).toMatchObject({ status: 400 })
+        expect(yield* call("review", input, { extra: "&workspaceID=wrk_fixture" })).toMatchObject({ status: 404 })
+        expect(yield* call("review", { ...input, callerID: "forged" })).toMatchObject({
+          status: 400,
+          body: { message: "Invalid external first-send payload." },
+        })
+        expect(yield* call("confirm", { ...input, confirm: true })).toMatchObject({ status: 400 })
+        expect(yield* call("review", { ...input, text: "𝒜".repeat(9000) })).toMatchObject({
+          status: 409,
+          body: { reason: "invalid-draft" },
+        })
+        yield* expectStatus(target, { status: "not-started" })
+        const expiring = yield* call("review", input)
+        expect(expiring.body.expiresAt).toBe(time + 120_000)
+        time = expiring.body.expiresAt
+        expect(yield* call("confirm", { ...input, reviewID: expiring.body.reviewID })).toMatchObject({
+          status: 409,
+          body: { reason: "invalid-review" },
+        })
+        const busy = yield* review(input)
+        for (const [payload, options] of [
+          [{ ...busy, text: text.trim() }, undefined],
+          [{ ...busy, externalSessionID: target.externalSessionID.trimEnd() }, undefined],
+          [{ ...busy, sessionID: lost.sessionID }, undefined],
+          [busy, { directory: fixture.other }],
+        ] as const)
+          expect(yield* call("confirm", payload, options)).toMatchObject({
+            status: 409,
+            body: { reason: "invalid-review" },
+          })
+        expect((yield* fixture.wire).map((frame) => frame.method)).toEqual([
+          "initialize",
+          "session/resume",
+          "initialize",
+          "session/resume",
+        ])
+
+        yield* fixture.mode({ setup: "busy", wrapper: input.sessionID })
+        expect(yield* call("confirm", busy)).toMatchObject({ status: 409, body: { reason: "busy" } })
+        yield* expectStatus(target, { status: "not-attempted" })
+        expect(yield* call("confirm", busy)).toMatchObject({ status: 409, body: { reason: "invalid-review" } })
+        const failedSetup = yield* review(input)
+        yield* fixture.mode({ setup: "error", wrapper: input.sessionID })
+        expect(yield* call("confirm", failedSetup)).toMatchObject({ status: 409, body: { reason: "setup-failed" } })
+        yield* expectStatus(target, { status: "not-attempted" })
+        expect((yield* fixture.wire).filter((frame) => frame.method === "session/prompt")).toEqual([])
+
+        const fresh = yield* review(input)
+        yield* fixture.mode({ wrapper: input.sessionID })
+        const race = yield* Effect.all([call("confirm", fresh), call("confirm", fresh)], { concurrency: "unbounded" })
+        expect(race.map((reply) => reply.status).sort()).toEqual([200, 409])
+        expect(race.find((reply) => reply.status === 409)?.body).toMatchObject({ reason: "invalid-review" })
+        yield* expectStatus(target, { status: "acknowledged", stopReason: "end_turn" })
+        const native = yield* Effect.tryPromise(() =>
+          host.client.session.prompt({ sessionID: target.sessionID, text: "native fixture", resume: false }),
+        ).pipe(Effect.flip)
+        expect(native).toMatchObject({ cause: { _tag: "ConflictError" } })
+        const get = yield* Effect.promise(() => host.client.session.get({ sessionID: target.sessionID }))
+        const list = yield* Effect.promise(() => host.client.session.list({ directory: fixture.directory }))
+        expect(get.experimental).toEqual({ readOnly: true })
+        expect(list.data.find((item) => item.id === target.sessionID)?.experimental).toEqual({ readOnly: true })
+        for (const secret of [target.externalSessionID, text, fresh.reviewID, "acknowledged"])
+          expect(JSON.stringify([get, list])).not.toContain(secret)
+        expect(yield* host.db.select().from(SessionInboxTable).all()).toEqual([])
+        expect(yield* host.db.select().from(SessionMessageTable).all()).toEqual([])
+
+        const uncertain = yield* review(lost)
+        yield* fixture.mode({ turn: "lost", wrapper: lost.sessionID })
+        expect(yield* call("confirm", uncertain)).toMatchObject({ status: 200, body: { status: "unknown" } })
+        yield* expectStatus(lostTarget, { status: "unknown" })
+        expect(yield* call("capability", lostTarget)).toMatchObject({ body: { canSend: false } })
+        expect(yield* call("review", lost)).toMatchObject({ status: 409, body: { reason: "slot-unavailable" } })
+        expect(yield* call("confirm", uncertain)).toMatchObject({ status: 409, body: { reason: "invalid-review" } })
+        expect(
+          (yield* fixture.wire).filter((frame) => frame.method === "session/prompt").map((frame) => frame.params),
+        ).toEqual([
+          { sessionId: target.externalSessionID, prompt: [{ type: "text", text }] },
+          { sessionId: lostTarget.externalSessionID, prompt: [{ type: "text", text: lostText }] },
+        ])
+        return lostTarget
+      }),
+    )
+    const restarted = yield* fixture.startAuthenticated
+    const api = restarted.client.experimental.externalSession
+    expect(yield* Effect.promise(() => api.firstSendStatus({ ...saved, directory: fixture.directory }))).toEqual({
+      status: "unknown",
+    })
+    yield* Effect.promise(() => restarted.client.session.remove({ sessionID: saved.sessionID }))
+    yield* fixture.mode({})
+    const { text, ...recreated } = yield* restarted.open(saved.externalSessionID)
+    expect(recreated.sessionID).not.toBe(saved.sessionID)
+    expect(yield* Effect.promise(() => api.firstSendStatus({ ...recreated, directory: fixture.directory }))).toEqual({
+      status: "prior-attempt",
+      outcome: "unknown",
+    })
+    expect(
+      yield* Effect.tryPromise(() => api.firstSendReview({ ...recreated, text, directory: fixture.directory })).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ cause: { reason: "slot-unavailable" } })
+    const wire = yield* fixture.wire
+    expect(wire.filter((frame) => frame.method === "session/prompt")).toHaveLength(2)
+    expect(
+      wire
+        .filter((frame) => frame.method)
+        .every((frame) => ["initialize", "session/resume", "session/prompt"].includes(frame.method)),
+    ).toBe(true)
+  }),
+)
 
 it.live("freezes the draft, fences distinct confirmations across database connections, and sends one text frame", () =>
   Effect.gen(function* () {

@@ -23,6 +23,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case "session/resume":
       if (mode.setup === "busy") send({ id: frame.id, error: { code: -32077, message: "Fixture writer is open" } })
+      else if (mode.setup === "error")
+        send({ id: frame.id, error: { code: -32603, message: "Fixture internal error" } })
       else if (mode.setup === "wrong-id") reply({ sessionId: "fixture:other" })
       else {
         resumed = frame.params.sessionId

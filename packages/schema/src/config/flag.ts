@@ -11,6 +11,7 @@ export const registry = {
   antigravity: "Offer Antigravity models through the locally authenticated agy ACP agent.",
   external_session_restore:
     "Allow read-only external ACP session restore for qualified adapters. Off by default in every build; opt in explicitly.",
+  external_session_first_send: "Expose the confirmed external ACP first-send API for code-approved adapters only.",
   codex_acp_restore:
     "Allow exact-ID restore through the server-configured Codex ACP launcher. Requires external_session_restore.",
   codex_acp_first_send:
@@ -54,6 +55,7 @@ export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
   "codemode_repl",
   "external_session_restore",
+  "external_session_first_send",
   "codex_acp_restore",
   "codex_acp_first_send",
 ])

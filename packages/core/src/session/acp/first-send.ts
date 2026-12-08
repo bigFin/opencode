@@ -111,7 +111,8 @@ const local = Effect.gen(function* () {
 const approved = Effect.fnUntraced(function* (id: string) {
   const flags = yield* Flag.Service
   const backends = yield* AcpBackend.Service
-  if (!(yield* flags.enabled("external_session_restore"))) return yield* new FirstSendError({ reason: "unavailable" })
+  if (!(yield* flags.enabled("external_session_first_send")) || !(yield* flags.enabled("external_session_restore")))
+    return yield* new FirstSendError({ reason: "unavailable" })
   const backend = (yield* backends.existing(flags)).find((entry) => entry.id === id)
   if (!backend?.firstSend || !backend.connectExisting) return yield* new FirstSendError({ reason: "unavailable" })
   if (backend.firstSendFlag && !(yield* flags.enabled(backend.firstSendFlag)))
@@ -175,6 +176,7 @@ export const makeFirstSend = Effect.gen(function* () {
     const binding = yield* load(destination.sessionID)
     if (
       !destination.externalSessionID.trim() ||
+      !destination.externalSessionID.isWellFormed() ||
       binding.target !==
         exactTargetKey({
           directory: binding.scope.directory,
@@ -202,7 +204,14 @@ export const makeFirstSend = Effect.gen(function* () {
       )
       .pipe(Effect.orDie, Effect.withTracerEnabled(false))
 
+  const selectedReceipt = Effect.fnUntraced(function* (destination: Destination) {
+    const binding = yield* selected(destination)
+    return status(binding.state, yield* Clock.currentTimeMillis, destination.sessionID)
+  })
+
   return {
+    capability: (destination: Destination) => selectedReceipt(destination).pipe(Effect.map(retryable)),
+    selectedReceipt,
     review: Effect.fnUntraced(function* (input: Draft) {
       if (
         input.text.length > MAX_DRAFT_BYTES ||

@@ -337,6 +337,14 @@ import type {
   ExperimentalExternalSessionCatalogOutput,
   ExperimentalExternalSessionOpenInput,
   ExperimentalExternalSessionOpenOutput,
+  ExperimentalExternalSessionFirstSendCapabilityInput,
+  ExperimentalExternalSessionFirstSendCapabilityOutput,
+  ExperimentalExternalSessionFirstSendReviewInput,
+  ExperimentalExternalSessionFirstSendReviewOutput,
+  ExperimentalExternalSessionFirstSendConfirmInput,
+  ExperimentalExternalSessionFirstSendConfirmOutput,
+  ExperimentalExternalSessionFirstSendStatusInput,
+  ExperimentalExternalSessionFirstSendStatusOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2225,6 +2233,80 @@ export function make(options: ClientOptions) {
               body: { adapterID: input["adapterID"], externalSessionID: input["externalSessionID"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 409, 502],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        firstSendCapability: (
+          input: ExperimentalExternalSessionFirstSendCapabilityInput,
+          requestOptions?: RequestOptions,
+        ) =>
+          request<ExperimentalExternalSessionFirstSendCapabilityOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/first-send-capability`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        firstSendReview: (input: ExperimentalExternalSessionFirstSendReviewInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionFirstSendReviewOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/first-send-review`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+                text: input["text"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        firstSendConfirm: (input: ExperimentalExternalSessionFirstSendConfirmInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionFirstSendConfirmOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/first-send-confirm`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+                text: input["text"],
+                reviewID: input["reviewID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        firstSendStatus: (input: ExperimentalExternalSessionFirstSendStatusInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionFirstSendStatusOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/first-send-status`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
               empty: false,
             },
             requestOptions,

@@ -6,17 +6,20 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
+import { FirstSendError, makeFirstSend } from "@opencode/core/session/acp/first-send"
 import { openExisting } from "@opencode/core/session/acp/open-existing"
 import { RestoreRejection } from "@opencode/core/session/acp/restore-rejection"
 import { ForbiddenError, InvalidRequestError } from "@opencode/protocol/errors"
 import {
+  ExternalFirstSendRejectedError,
+  ExternalFirstSendUnavailableError,
   ExternalRestoreRejectedError,
   ExternalRestoreUnavailableError,
   ExternalRestoreUnknownError,
 } from "@opencode/protocol/groups/experimental/external-session"
 import type { Workspace } from "@opencode/schema/workspace"
 import { Effect } from "effect"
-import type { HttpServerRequest } from "effect/http"
+import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http"
 import path from "node:path"
 import { CorsConfig } from "../../cors"
 import { locationErrors } from "../../location"
@@ -30,11 +33,28 @@ const refusal = {
   refused: "The harness refused to open the exact external session.",
 } as const
 
+const sendRefusal = {
+  ...refusal,
+  busy: "The original writer is still active. No prompt was sent. After release, review the draft again.",
+  "invalid-draft": "Provide a nonblank text draft of at most 32 KiB.",
+  "invalid-review": "The review is no longer valid or does not match this exact draft and destination.",
+  "review-limit": "Too many unexpired reviews.",
+  "slot-unavailable": "The reviewed attempt slot is no longer available. Check status before reviewing again.",
+  "setup-failed": "The server could not open the exact session for sending. No prompt was sent.",
+} as const
+
+function sendError(error: FirstSendError) {
+  if (error.reason === "unavailable" || error.reason === "legacy-receipt")
+    return new ExternalFirstSendUnavailableError({ message: "External first-send is unavailable for this binding." })
+  return new ExternalFirstSendRejectedError({ reason: error.reason, message: sendRefusal[error.reason] })
+}
+
 export const makeExternalSession = Effect.gen(function* () {
   const locations = yield* LocationServiceMap.Service
   const cors = yield* CorsConfig
   const bus = yield* Bus.Service
   const database = yield* Database.Service
+  const firstSend = yield* makeFirstSend
 
   const scoped = <A, E, R>(query: Query, request: HttpServerRequest.HttpServerRequest, use: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
@@ -99,7 +119,58 @@ export const makeExternalSession = Effect.gen(function* () {
     return { enabled, location, adapters }
   })
 
+  const send = <A, E, R>(
+    query: Query,
+    request: HttpServerRequest.HttpServerRequest,
+    operation: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+        Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "no-store")),
+      )
+      return yield* scoped(query, request, operation)
+    })
+
+  // Authorization is server-wide, not a principal service. Do not bind to
+  // claimed headers or credentials. The bearer review is scoped by Core to
+  // this process, canonical binding, and the exact draft.
   return {
+    firstSendCapability: (
+      query: Query,
+      payload: Parameters<typeof firstSend.capability>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      send(
+        query,
+        request,
+        firstSend.capability(payload).pipe(
+          Effect.orElseSucceed(() => false),
+          Effect.map((canSend) => ({ canSend })),
+        ),
+      ),
+    firstSendReview: (
+      query: Query,
+      payload: Parameters<typeof firstSend.review>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      send(
+        query,
+        request,
+        firstSend.review(payload).pipe(
+          Effect.map(({ reviewID, expiresAt }) => ({ reviewID, expiresAt })),
+          Effect.mapError(sendError),
+        ),
+      ),
+    firstSendConfirm: (
+      query: Query,
+      payload: Parameters<typeof firstSend.confirm>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.confirm(payload).pipe(Effect.mapError(sendError))),
+    firstSendStatus: (
+      query: Query,
+      payload: Parameters<typeof firstSend.selectedReceipt>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.selectedReceipt(payload).pipe(Effect.mapError(sendError))),
     catalog: (query: Query, request: HttpServerRequest.HttpServerRequest) =>
       scoped(
         query,

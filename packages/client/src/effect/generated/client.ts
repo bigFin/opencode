@@ -333,6 +333,14 @@ import type {
   ExperimentalExternalSessionCatalogOutput,
   ExperimentalExternalSessionOpenInput,
   ExperimentalExternalSessionOpenOutput,
+  ExperimentalExternalSessionFirstSendCapabilityInput,
+  ExperimentalExternalSessionFirstSendCapabilityOutput,
+  ExperimentalExternalSessionFirstSendReviewInput,
+  ExperimentalExternalSessionFirstSendReviewOutput,
+  ExperimentalExternalSessionFirstSendConfirmInput,
+  ExperimentalExternalSessionFirstSendConfirmOutput,
+  ExperimentalExternalSessionFirstSendStatusInput,
+  ExperimentalExternalSessionFirstSendStatusOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2090,6 +2098,61 @@ const EndpointExperimentalExternalSessionOpen =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalExternalSessionFirstSendCapability =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionFirstSendCapabilityInput) =>
+    preserveEffect<ExperimentalExternalSessionFirstSendCapabilityOutput>()(
+      raw["externalSession.firstSendCapability"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionFirstSendReview =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionFirstSendReviewInput) =>
+    preserveEffect<ExperimentalExternalSessionFirstSendReviewOutput>()(
+      raw["externalSession.firstSendReview"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          text: input["text"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionFirstSendConfirm =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionFirstSendConfirmInput) =>
+    preserveEffect<ExperimentalExternalSessionFirstSendConfirmOutput>()(
+      raw["externalSession.firstSendConfirm"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          text: input["text"],
+          reviewID: input["reviewID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionFirstSendStatus =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionFirstSendStatusInput) =>
+    preserveEffect<ExperimentalExternalSessionFirstSendStatusOutput>()(
+      raw["externalSession.firstSendStatus"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2165,6 +2228,10 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   externalSession: {
     catalog: EndpointExperimentalExternalSessionCatalog(raw),
     open: EndpointExperimentalExternalSessionOpen(raw),
+    firstSendCapability: EndpointExperimentalExternalSessionFirstSendCapability(raw),
+    firstSendReview: EndpointExperimentalExternalSessionFirstSendReview(raw),
+    firstSendConfirm: EndpointExperimentalExternalSessionFirstSendConfirm(raw),
+    firstSendStatus: EndpointExperimentalExternalSessionFirstSendStatus(raw),
   },
 })
 

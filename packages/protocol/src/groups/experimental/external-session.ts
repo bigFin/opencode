@@ -39,6 +39,58 @@ const Open = Schema.Struct({
   externalSessionID: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(4096)),
 }).annotate({ identifier: "ExternalSession.Open" })
 
+const destination = { ...Open.fields, sessionID: Session.ID }
+const text = Schema.String.check(Schema.isMaxLength(32 * 1024))
+const reviewID = Schema.String.check(Schema.isUUID())
+const Destination = Schema.Struct(destination).annotate({ identifier: "ExternalSession.FirstSendDestination" })
+const Draft = Schema.Struct({ ...destination, text }).annotate({ identifier: "ExternalSession.FirstSendDraft" })
+const Confirm = Schema.Struct({ ...destination, text, reviewID }).annotate({
+  identifier: "ExternalSession.FirstSendConfirm",
+})
+const Review = Schema.Struct({ reviewID, expiresAt: Schema.Int }).annotate({
+  identifier: "ExternalSession.FirstSendReview",
+})
+const Confirmation = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("unknown") }),
+  Schema.Struct({
+    status: Schema.Literal("acknowledged"),
+    stopReason: Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]),
+  }),
+]).annotate({ identifier: "ExternalSession.FirstSendConfirmation" })
+const Status = Schema.Union([
+  Confirmation,
+  Schema.Struct({ status: Schema.Literals(["not-started", "reserved", "not-attempted"]) }),
+  Schema.Struct({
+    status: Schema.Literal("prior-attempt"),
+    outcome: Schema.Literals(["unknown", "acknowledged"]),
+  }),
+]).annotate({ identifier: "ExternalSession.FirstSendStatus" })
+
+export class ExternalFirstSendUnavailableError extends Schema.TaggedError<ExternalFirstSendUnavailableError>()(
+  "ExternalFirstSendUnavailableError",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+export class ExternalFirstSendRejectedError extends Schema.TaggedError<ExternalFirstSendRejectedError>()(
+  "ExternalFirstSendRejectedError",
+  {
+    reason: Schema.Literals([
+      "invalid-draft",
+      "invalid-review",
+      "review-limit",
+      "slot-unavailable",
+      "setup-failed",
+      "missing",
+      "busy",
+      "unsupported",
+      "refused",
+    ]),
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
 export class ExternalRestoreUnavailableError extends Schema.TaggedError<ExternalRestoreUnavailableError>()(
   "ExternalRestoreUnavailableError",
   {
@@ -72,6 +124,25 @@ const annotations = (method: string, summary: string, description: string) =>
   })
 
 const errors = [ForbiddenError, InvalidRequestError, LocationNotFoundError, ExternalRestoreUnavailableError] as const
+const sendErrors = [...errors, ExternalFirstSendUnavailableError, ExternalFirstSendRejectedError] as const
+
+const firstSendEndpoint = <const Name extends string, P extends Schema.Top, S extends Schema.Top>(
+  method: Name,
+  segment: string,
+  payload: P,
+  success: S,
+  summary: string,
+  description: string,
+) =>
+  HttpApiEndpoint.post(`externalSession.${method}`, `/api/experimental/external-session/${segment}`, {
+    query: Query,
+    payload,
+    success,
+    error: sendErrors,
+  })
+    .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" })
+    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
+    .annotateMerge(annotations(method, summary, description))
 
 export const ExternalSessionEndpoints = [
   HttpApiEndpoint.get("externalSession.catalog", "/api/experimental/external-session", {
@@ -102,4 +173,36 @@ export const ExternalSessionEndpoints = [
         "Opens the exact ID with a configured adapter. Does not prompt, create an external replacement, or import history.",
       ),
     ),
+  firstSendEndpoint(
+    "firstSendCapability",
+    "first-send-capability",
+    Destination,
+    Schema.Struct({ canSend: Schema.Boolean }),
+    "Check external first-send capability",
+    "Checks the exact read-only wrapper and adapter approval without contacting the harness. False is not permission to use the normal composer.",
+  ),
+  firstSendEndpoint(
+    "firstSendReview",
+    "first-send-review",
+    Draft,
+    Review,
+    "Review an exact external first-send draft",
+    "Returns a process-local, short-lived review token. This does not send anything.",
+  ),
+  firstSendEndpoint(
+    "firstSendConfirm",
+    "first-send-confirm",
+    Confirm,
+    Confirmation,
+    "Confirm the reviewed external draft",
+    "Requires the exact reviewed destination and text. Never retry an unknown attempt. No transcript or Stop control is provided.",
+  ),
+  firstSendEndpoint(
+    "firstSendStatus",
+    "first-send-status",
+    Destination,
+    Status,
+    "Read the exact external first-send status",
+    "Reads the durable outcome without contacting the harness. Unknown includes an in-flight or interrupted attempt; do not retry.",
+  ),
 ] as const

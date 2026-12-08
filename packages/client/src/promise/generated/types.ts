@@ -421,6 +421,12 @@ export type SpaceEpoch = string
 
 export type ExternalSessionAdapter = { id: string; name: string; exactID: true; listing: false }
 
+export type ExternalSessionFirstSendReview = { reviewID: string; expiresAt: number }
+
+export type ExternalSessionFirstSendConfirmation =
+  | { status: "unknown" }
+  | { status: "acknowledged"; stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" }
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -1187,6 +1193,11 @@ export type MachineUpdateResult = {
 export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
+
+export type ExternalSessionFirstSendStatus =
+  | ExternalSessionFirstSendConfirmation
+  | { status: "not-started" | "reserved" | "not-attempted" }
+  | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
@@ -2916,6 +2927,7 @@ export type ConfigEntry =
           all_flags?: boolean
           antigravity?: boolean
           external_session_restore?: boolean
+          external_session_first_send?: boolean
           codex_acp_restore?: boolean
           codex_acp_first_send?: boolean
           todo?: boolean
@@ -3724,6 +3736,33 @@ export const isExternalRestoreRejectedError = (value: unknown): value is Externa
 export type ExternalRestoreUnknownError = { readonly _tag: "ExternalRestoreUnknownError"; readonly message: string }
 export const isExternalRestoreUnknownError = (value: unknown): value is ExternalRestoreUnknownError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalRestoreUnknownError"
+
+export type ExternalFirstSendUnavailableError = {
+  readonly _tag: "ExternalFirstSendUnavailableError"
+  readonly message: string
+}
+export const isExternalFirstSendUnavailableError = (value: unknown): value is ExternalFirstSendUnavailableError =>
+  typeof value === "object" &&
+  value !== null &&
+  "_tag" in value &&
+  value["_tag"] === "ExternalFirstSendUnavailableError"
+
+export type ExternalFirstSendRejectedError = {
+  readonly _tag: "ExternalFirstSendRejectedError"
+  readonly reason:
+    | "invalid-draft"
+    | "invalid-review"
+    | "review-limit"
+    | "slot-unavailable"
+    | "setup-failed"
+    | "missing"
+    | "busy"
+    | "unsupported"
+    | "refused"
+  readonly message: string
+}
+export const isExternalFirstSendRejectedError = (value: unknown): value is ExternalFirstSendRejectedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ExternalFirstSendRejectedError"
 
 export type ShellNotFoundError = { readonly _tag: "ShellNotFoundError"; readonly id: string; readonly message: string }
 export const isShellNotFoundError = (value: unknown): value is ShellNotFoundError =>
@@ -5368,6 +5407,49 @@ export type ExperimentalExternalSessionOpenInput = {
 }
 
 export type ExperimentalExternalSessionOpenOutput = { location: ExternalSessionScope; data: ExternalSessionBinding }
+
+export type ExperimentalExternalSessionFirstSendCapabilityInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+}
+
+export type ExperimentalExternalSessionFirstSendCapabilityOutput = { canSend: boolean }
+
+export type ExperimentalExternalSessionFirstSendReviewInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly text: string
+}
+
+export type ExperimentalExternalSessionFirstSendReviewOutput = ExternalSessionFirstSendReview
+
+export type ExperimentalExternalSessionFirstSendConfirmInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly text: string
+  readonly reviewID: string
+}
+
+export type ExperimentalExternalSessionFirstSendConfirmOutput = ExternalSessionFirstSendConfirmation
+
+export type ExperimentalExternalSessionFirstSendStatusInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+}
+
+export type ExperimentalExternalSessionFirstSendStatusOutput = ExternalSessionFirstSendStatus
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

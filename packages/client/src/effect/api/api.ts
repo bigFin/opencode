@@ -2903,6 +2903,71 @@ export type ExperimentalExternalSessionOpenOperation<E = never> = (
   input: ExperimentalExternalSessionOpenInput,
 ) => Effect.Effect<ExperimentalExternalSessionOpenOutput, E>
 
+export type ExperimentalExternalSessionFirstSendCapabilityInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalExternalSessionFirstSendCapabilityOutput = { readonly canSend: boolean }
+export type ExperimentalExternalSessionFirstSendCapabilityOperation<E = never> = (
+  input: ExperimentalExternalSessionFirstSendCapabilityInput,
+) => Effect.Effect<ExperimentalExternalSessionFirstSendCapabilityOutput, E>
+
+export type ExperimentalExternalSessionFirstSendReviewInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: Session.ID
+  readonly text: string
+}
+export type ExperimentalExternalSessionFirstSendReviewOutput = { readonly reviewID: string; readonly expiresAt: number }
+export type ExperimentalExternalSessionFirstSendReviewOperation<E = never> = (
+  input: ExperimentalExternalSessionFirstSendReviewInput,
+) => Effect.Effect<ExperimentalExternalSessionFirstSendReviewOutput, E>
+
+export type ExperimentalExternalSessionFirstSendConfirmInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: Session.ID
+  readonly text: string
+  readonly reviewID: string
+}
+export type ExperimentalExternalSessionFirstSendConfirmOutput =
+  | { readonly status: "unknown" }
+  | {
+      readonly status: "acknowledged"
+      readonly stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+    }
+export type ExperimentalExternalSessionFirstSendConfirmOperation<E = never> = (
+  input: ExperimentalExternalSessionFirstSendConfirmInput,
+) => Effect.Effect<ExperimentalExternalSessionFirstSendConfirmOutput, E>
+
+export type ExperimentalExternalSessionFirstSendStatusInput = {
+  readonly directory: string
+  readonly workspaceID?: Workspace.ID | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: Session.ID
+}
+export type ExperimentalExternalSessionFirstSendStatusOutput =
+  | (
+      | { readonly status: "unknown" }
+      | {
+          readonly status: "acknowledged"
+          readonly stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+        }
+    )
+  | { readonly status: "not-started" | "reserved" | "not-attempted" }
+  | { readonly status: "prior-attempt"; readonly outcome: "unknown" | "acknowledged" }
+export type ExperimentalExternalSessionFirstSendStatusOperation<E = never> = (
+  input: ExperimentalExternalSessionFirstSendStatusInput,
+) => Effect.Effect<ExperimentalExternalSessionFirstSendStatusOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2981,6 +3046,10 @@ export interface ExperimentalApi<E = never> {
   readonly externalSession: {
     readonly catalog: ExperimentalExternalSessionCatalogOperation<E>
     readonly open: ExperimentalExternalSessionOpenOperation<E>
+    readonly firstSendCapability: ExperimentalExternalSessionFirstSendCapabilityOperation<E>
+    readonly firstSendReview: ExperimentalExternalSessionFirstSendReviewOperation<E>
+    readonly firstSendConfirm: ExperimentalExternalSessionFirstSendConfirmOperation<E>
+    readonly firstSendStatus: ExperimentalExternalSessionFirstSendStatusOperation<E>
   }
 }
 
