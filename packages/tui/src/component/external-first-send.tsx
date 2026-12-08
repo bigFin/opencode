@@ -1,5 +1,6 @@
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
+import { createHash } from "node:crypto"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
@@ -23,9 +24,11 @@ type Receipt =
   | { status: "acknowledged"; stopReason: (typeof stopReasons)[number] }
   | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
 
-// A UI contract, not a wire contract. Only an injected, scoped capability may
+// A UI contract, not a wire contract. Only a verified, scoped capability may
 // report a definite pre-dispatch refusal. A thrown confirm is always ambiguous.
 export type ExternalFirstSendCapability = {
+  statusOnly?: true
+  initialReceipt?: Receipt
   receipt(destination: FirstSendDestination, signal: AbortSignal): Promise<Receipt>
   review(draft: Draft, signal: AbortSignal): Promise<{ status: "ready"; review: Review } | Receipt>
   confirm(review: Review): Promise<Receipt>
@@ -40,6 +43,8 @@ export function createFirstSendAttempt() {
   const [get, set] = createSignal<Attempt>()
   return { get, set, consumed: new Set<string>() }
 }
+
+const tokenDigest = (token: string) => createHash("sha256").update(token).digest("hex")
 
 function final(receipt: Receipt): Final | undefined {
   switch (receipt.status) {
@@ -89,6 +94,7 @@ export function ExternalFirstSend(props: {
   const [draft, setDraft] = createSignal("")
   const [receipt, setReceipt] = createSignal<Receipt>()
   const [working, setWorking] = createSignal(false)
+  const [needsStatus, setNeedsStatus] = createSignal(false)
   const [notice, setNotice] = createSignal<string>()
   const [editor, setEditor] = createSignal<TextareaRenderable>()
   let activeReview: symbol | undefined
@@ -96,7 +102,10 @@ export function ExternalFirstSend(props: {
   let revision = 0
   const current = () => !lifetime.signal.aborted && props.current()
   const editable = () =>
-    !props.attempt.get() && (receipt()?.status === "not-started" || receipt()?.status === "not-attempted")
+    !props.capability.statusOnly &&
+    !needsStatus() &&
+    !props.attempt.get() &&
+    (receipt()?.status === "not-started" || receipt()?.status === "not-attempted")
   onCleanup(() => {
     lifetime.abort()
     pendingReview?.abort()
@@ -118,14 +127,20 @@ export function ExternalFirstSend(props: {
     setNotice(undefined)
     try {
       const value = await props.capability.receipt(props.destination, lifetime.signal)
-      if (current()) remember(value)
+      if (current()) {
+        remember(value)
+        setNeedsStatus(false)
+      }
     } catch {
       if (current()) setNotice("Could not read the first-send status. No prompt was sent by this read.")
     } finally {
       if (current()) setWorking(false)
     }
   }
-  onMount(() => void read())
+  onMount(() => {
+    if (props.capability.initialReceipt) remember(props.capability.initialReceipt)
+    else void read()
+  })
 
   async function confirm(value: Review, key: symbol) {
     if (!current() || !editable() || activeReview !== key || dialog.key !== key) return
@@ -135,20 +150,27 @@ export function ExternalFirstSend(props: {
       return
     }
     const attempt = props.attempt
-    if (attempt.consumed.has(value.reviewID)) return
-    attempt.consumed.add(value.reviewID)
+    const digest = tokenDigest(value.reviewID)
+    if (attempt.consumed.has(digest)) return
+    attempt.consumed.add(digest)
     attempt.set({ status: "submitting" })
     dialog.clear()
     try {
       const outcome = await props.capability.confirm(value)
       if (outcome.status === "not-attempted") {
-        if (current()) setReceipt(outcome)
+        if (current()) {
+          setReceipt(outcome)
+          setNeedsStatus(true)
+        }
         attempt.set(undefined)
       } else {
         attempt.set(final(outcome) ?? { status: "unknown" })
       }
     } catch {
       attempt.set({ status: "unknown" })
+      // The confirm reply was lost or untrustworthy. Only read status; a
+      // negative or failed read cannot release this local uncertainty lock.
+      void read()
     }
   }
 
@@ -179,7 +201,7 @@ export function ExternalFirstSend(props: {
       const value = result.review
       if (
         !value.reviewID?.trim() ||
-        props.attempt.consumed.has(value.reviewID) ||
+        props.attempt.consumed.has(tokenDigest(value.reviewID)) ||
         !Number.isFinite(value.expiresAt) ||
         value.expiresAt <= Date.now() ||
         Object.entries(captured).some(([field, expected]) => value[field as keyof Draft] !== expected)

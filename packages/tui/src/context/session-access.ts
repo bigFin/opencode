@@ -23,6 +23,7 @@ const restorePath = "/api/experimental/external-session"
 type Projection = {
   kind: "marked" | "legacy" | "incompatible" | "unknown"
   restore: boolean
+  firstSend?: true
 }
 
 function property(value: unknown, key: string): unknown {
@@ -74,11 +75,18 @@ export function classifySessionProjection(document: unknown): Projection {
     Array.isArray(values) &&
     values.length === 1 &&
     values[0] === true
-  )
+  ) {
+    const firstSend = ["Capability", "Review", "Confirm", "Status"].every(
+      (name) =>
+        at(paths, `${restorePath}/first-send-${name.toLowerCase()}`, "post", "operationId") ===
+        `experimental.externalSession.firstSend${name}`,
+    )
     return {
       kind: "marked",
       restore: isRecord(at(paths, restorePath, "get")) && isRecord(at(paths, `${restorePath}/open`, "post")),
+      ...(firstSend && { firstSend: true }),
     }
+  }
 
   if (Object.keys(paths).some((path) => path === restorePath || path.startsWith(`${restorePath}/`)))
     return { kind: "incompatible", restore: false }
@@ -207,6 +215,10 @@ export function createSessionAccess(input: {
     supported: () => {
       const value = projection()
       return !!value?.result.restore && sameOrigin(value.server)
+    },
+    firstSendSupported: () => {
+      const value = projection()
+      return !!value?.result.firstSend && sameOrigin(value.server)
     },
     retry() {
       const capability = projection()

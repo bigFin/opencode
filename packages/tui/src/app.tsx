@@ -81,6 +81,7 @@ import { DialogHelp } from "./ui/dialog-help"
 import { DialogAgent } from "./component/dialog-agent"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { SessionAccessScreen } from "./component/session-access-screen"
+import { loadExternalFirstSend } from "./component/external-first-send-source"
 import {
   createFirstSendAttempt,
   type ExternalFirstSendCapability,
@@ -207,7 +208,7 @@ export type TuiInput = {
     }
   }
   args: Args
-  /** Staged UI seam. No production caller or transport is installed. */
+  /** Fixture override. The default is the selected-server SDK capability. */
   externalFirstSend?: (destination: FirstSendDestination) => ExternalFirstSendCapability | undefined
   config: Config.Interface
   updater?: UpdateSource
@@ -1568,8 +1569,13 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                         )
                           return binding
                       }
-                      const firstSend = createMemo(() => {
-                        if (!props.externalFirstSend || !externalRestoreEnabled()) return
+                      const projectMatches = createMemo(() => {
+                        const active = location.current?.project.id
+                        return active === undefined || active === binding()?.projectID
+                      })
+                      const firstSendTarget = createMemo(() => {
+                        if (!externalRestoreEnabled()) return
+                        if (!props.externalFirstSend && !sessionAccess.firstSendSupported()) return
                         const target = binding()
                         const access = status()
                         const server = URL.parse(client.url ?? "")
@@ -1579,9 +1585,12 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                           server?.origin !== target.server ||
                           server.username ||
                           server.password ||
+                          server.search ||
+                          server.hash ||
                           access.type !== "read-only" ||
                           !target.projectID ||
                           access.info.projectID !== target.projectID ||
+                          !projectMatches() ||
                           location.ref?.directory !== target.project ||
                           location.ref.workspaceID !== undefined
                         )
@@ -1594,8 +1603,6 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                           externalSessionID: target.externalID,
                           sessionID,
                         })
-                        const capability = props.externalFirstSend(destination)
-                        if (!capability) return
                         const key = JSON.stringify([
                           destination.server,
                           destination.projectID,
@@ -1608,14 +1615,39 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                         const selected = {
                           destination,
                           harness: target.harness,
-                          capability,
                           attempt,
                           current: (): boolean =>
                             route.data.type === "session" &&
                             route.data.sessionID === sessionID &&
-                            firstSend() === selected,
+                            firstSendTarget() === selected,
                         }
                         return selected
+                      })
+                      const [firstSend, setFirstSend] = createSignal<
+                        | (NonNullable<ReturnType<typeof firstSendTarget>> & {
+                            capability: ExternalFirstSendCapability
+                          })
+                        | undefined
+                      >()
+                      createEffect(() => {
+                        setFirstSend(undefined)
+                        const selected = firstSendTarget()
+                        if (!selected) return
+                        if (props.externalFirstSend) {
+                          const capability = props.externalFirstSend(selected.destination)
+                          if (capability) setFirstSend({ ...selected, capability })
+                          return
+                        }
+                        const controller = new AbortController()
+                        onCleanup(() => controller.abort())
+                        void loadExternalFirstSend({
+                          ...selected,
+                          headers: client.headers,
+                          signal: controller.signal,
+                        }).then((capability) => {
+                          if (capability && !controller.signal.aborted && selected.current())
+                            setFirstSend({ ...selected, capability })
+                        })
                       })
                       return (
                         <Show

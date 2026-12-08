@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
+import { loadExternalFirstSend } from "../src/component/external-first-send-source"
 import type { ExternalFirstSendCapability, FirstSendDestination } from "../src/component/external-first-send"
 import { createAppFixture } from "./fixture/app"
-import { directory, json } from "./fixture/tui-client"
+import { directory, json, type FetchHandler } from "./fixture/tui-client"
 
 const endpoint = "/api/experimental/external-session"
 const sessionID = "ses_confirm_fixture"
@@ -23,7 +24,12 @@ type Review = Parameters<ExternalFirstSendCapability["confirm"]>[0]
 type Draft = Parameters<ExternalFirstSendCapability["review"]>[0]
 type Setup = Awaited<ReturnType<typeof createAppFixture>>
 
-async function fixture(capability?: ExternalFirstSendCapability, direct = false, wrapperProject = projectID) {
+async function fixture(
+  capability?: ExternalFirstSendCapability,
+  direct = false,
+  wrapperProject = projectID,
+  http?: FetchHandler,
+) {
   const writes: string[] = []
   const destinations: FirstSendDestination[] = []
   const app = await createAppFixture({
@@ -43,9 +49,11 @@ async function fixture(capability?: ExternalFirstSendCapability, direct = false,
           return capability
         }
       : undefined,
-    fetch: (url, request) => {
+    fetch: async (url, request) => {
       if (request.method !== "GET" && url.pathname !== `${endpoint}/open` && !url.pathname.endsWith("/view"))
         writes.push(url.pathname)
+      const response = await http?.(url, request)
+      if (response) return response
       if (url.pathname === endpoint)
         return json({
           location: scope,
@@ -191,7 +199,7 @@ test("a definite busy result requires a fresh review; a lost confirm reply canno
   await using app = await fixture({
     receipt: async () => {
       reads++
-      if (reads === 3) throw new Error("fixture status unavailable")
+      if (reads === 5) throw new Error("fixture status unavailable")
       return { status: "not-started" }
     },
     review: async (draft) => ready(draft),
@@ -207,17 +215,20 @@ test("a definite busy result requires a fresh review; a lost confirm reply canno
   await review(app)
   send(app)
   await visible(app, "Close the session in its original harness")
+  app.mockInput.pressKey("r", { ctrl: true })
   await focused(app)
   expect(editor(app).plainText).toContain("fixture draft")
   expect(called).toHaveLength(1)
   await review(app)
   send(app)
   await visible(app, "It wasn’t resent")
+  await app.waitFor(() => reads === 3)
+  await visible(app, "Read first-send status")
   expect(called).toHaveLength(2)
   expect(called[0]?.reviewID).not.toBe(called[1]?.reviewID)
   expect(called[0]?.text).toBe(called[1]?.text)
   app.mockInput.pressKey("r", { ctrl: true })
-  await app.waitFor(() => reads === 2)
+  await app.waitFor(() => reads === 4)
   app.mockInput.pressKey("e", { ctrl: true })
   app.mockInput.pressKey("F3")
   app.mockInput.pressKey("F4")
@@ -356,4 +367,211 @@ test.each(["disabled", "direct", "wrong-project"])("no injected controls in %s v
   expect(frame).not.toContain("Review draft")
   expect(app.destinations).toEqual([])
   expect(app.writes).toEqual([])
+})
+
+const openapi = () => Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
+const sendPath = (op: string) => `${endpoint}/first-send-${op}`
+const sendOps = (app: { writes: string[] }) => app.writes.map((route) => route.slice(sendPath("").length))
+const exactTarget = { sessionID, adapterID: "fixture", externalSessionID }
+
+test("selected SDK wire: busy needs status and a new review, lost reply reads status but cannot resend", async () => {
+  const text = " exact first \n\nsecond "
+  let reviewCount = 0
+  let confirmCount = 0
+  let lost = false
+  let targetOK = true
+  let exactDraftOK = true
+  let tokenOK = true
+  let token = ""
+  await using app = await fixture(undefined, false, projectID, async (url, request) => {
+    if (url.pathname === "/openapi.json") return json(await openapi())
+    if (!url.pathname.startsWith(sendPath(""))) return
+    const action = url.pathname.slice(sendPath("").length)
+    const body = await request.json()
+    const keys = Object.keys(body).sort().join(",")
+    targetOK &&=
+      request.method === "POST" &&
+      url.searchParams.size === 1 &&
+      url.searchParams.get("directory") === directory &&
+      Object.entries(exactTarget).every(([key, value]) => body[key] === value)
+    if (action === "capability" || action === "status") targetOK &&= keys === "adapterID,externalSessionID,sessionID"
+    if (action === "capability") return json({ canSend: true })
+    if (action === "status") return json({ status: lost ? "unknown" : confirmCount ? "not-attempted" : "not-started" })
+    if (action === "review") {
+      reviewCount++
+      exactDraftOK &&= keys === "adapterID,externalSessionID,sessionID,text" && body.text === text
+      token = crypto.randomUUID()
+      return json({ reviewID: token, expiresAt: Date.now() + 120_000 })
+    }
+    if (action === "confirm") {
+      confirmCount++
+      exactDraftOK &&= keys === "adapterID,externalSessionID,reviewID,sessionID,text" && body.text === text
+      tokenOK &&= body.reviewID === token
+      if (confirmCount === 1)
+        return json(
+          { _tag: "ExternalFirstSendRejectedError", reason: "busy", message: "fixture busy" },
+          { status: 409 },
+        )
+      lost = true
+      // Start a successful HTTP response, then drop its body before the SDK can decode it.
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"status":'))
+            queueMicrotask(() => controller.error(new Error("fixture lost reply")))
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    return new Response(null, { status: 400 })
+  })
+  await adopt(app)
+  await focused(app)
+  await app.mockInput.typeText(" exact first ")
+  app.mockInput.pressEnter()
+  app.mockInput.pressEnter()
+  await app.mockInput.typeText("second ")
+  await review(app)
+  app.mockInput.pressEnter()
+  await focused(app)
+  expect(sendOps(app)).toEqual(["capability", "status", "review"])
+  await review(app)
+  send(app)
+  await visible(app, "Close the session in its original harness")
+  expect(editor(app)).not.toBeInstanceOf(TextareaRenderable)
+  app.mockInput.pressKey("e", { ctrl: true })
+  expect(reviewCount).toBe(2)
+  app.mockInput.pressKey("r", { ctrl: true })
+  await focused(app)
+  expect(editor(app).plainText === text).toBe(true)
+  await review(app)
+  send(app)
+  await visible(app, "It wasn’t resent")
+  await app.waitFor(() => sendOps(app).at(-1) === "status")
+  const frame = await visible(app, "Read first-send status")
+  expect(frame).not.toContain("Review draft")
+  app.mockInput.pressKey("F4")
+  app.mockInput.pressKey("e", { ctrl: true })
+  app.mockInput.pressEnter()
+  expect(sendOps(app)).toEqual([
+    "capability",
+    "status",
+    "review",
+    "review",
+    "confirm",
+    "status",
+    "review",
+    "confirm",
+    "status",
+  ])
+  expect(targetOK && exactDraftOK && tokenOK).toBe(true)
+})
+
+test.each(["missing-operation", "denied", "malformed", "prior", "scope-mismatch", "direct"])(
+  "SDK production affordance fails closed: %s",
+  async (mode) => {
+    const projection = await openapi()
+    if (mode === "missing-operation") delete projection.paths[sendPath("confirm")]
+    await using app = await fixture(
+      undefined,
+      mode === "direct",
+      mode === "scope-mismatch" ? "proj_wrong" : projectID,
+      (url) => {
+        if (url.pathname === "/openapi.json") return json(projection)
+        if (url.pathname === sendPath("capability")) return json({ canSend: mode === "malformed" ? "true" : false })
+        if (url.pathname === sendPath("status"))
+          return mode === "prior"
+            ? json({ status: "prior-attempt", outcome: "acknowledged" })
+            : json({ _tag: "ExternalFirstSendUnavailableError", message: "fixture unavailable" }, { status: 404 })
+      },
+    )
+    if (mode !== "direct") await adopt(app)
+    if (mode === "denied" || mode === "prior") await app.waitFor(() => sendOps(app).at(-1) === "status")
+    if (mode === "malformed") await app.waitFor(() => sendOps(app).at(-1) === "capability")
+    const frame = await visible(
+      app,
+      mode === "prior" ? "acknowledged an earlier wrapper" : "Sending from this view is unavailable",
+    )
+    expect(frame).not.toContain("Review draft")
+    expect(sendOps(app)).toEqual(
+      mode === "prior" || mode === "denied" ? ["capability", "status"] : mode === "malformed" ? ["capability"] : [],
+    )
+  },
+)
+
+test("first-send SDK rejects redirects and stale or altered confirmations without disclosing the draft", async () => {
+  const methods: string[] = []
+  let current = true
+  const other = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      methods.push("other-server")
+      return json({ status: "acknowledged", stopReason: "end_turn" })
+    },
+  })
+  const selected = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname
+      methods.push(path.slice(sendPath("").length))
+      if (path === sendPath("capability")) return json({ canSend: true })
+      if (path === sendPath("review")) return json({ reviewID: crypto.randomUUID(), expiresAt: Date.now() + 5000 })
+      return Response.redirect(new URL(sendPath("confirm"), other.url), 307)
+    },
+  })
+  try {
+    const signal = new AbortController().signal
+    const destination = { ...exactTarget, projectID, directory, server: selected.url.href }
+    const capability = await loadExternalFirstSend({ destination, signal, current: () => current })
+    if (!capability) throw new Error("expected selected first-send fixture capability")
+    const draft = { ...destination, text: "synthetic only" }
+    const reviewed = await capability.review(draft, signal)
+    if (reviewed.status !== "ready") throw new Error("expected a fixture review")
+    await expect(capability.confirm({ ...reviewed.review, text: "different" })).rejects.toThrow("unavailable")
+    current = false
+    await expect(capability.confirm(reviewed.review)).rejects.toThrow("unavailable")
+    current = true
+    await expect(capability.confirm(reviewed.review)).rejects.toThrow("unavailable")
+    await expect(capability.confirm(reviewed.review)).rejects.toThrow("unavailable")
+    expect(methods).toEqual(["capability", "review", "confirm"])
+  } finally {
+    await Promise.all([selected.stop(true), other.stop(true)])
+  }
+})
+
+test("a delayed SDK approval cannot mount controls after the selected connection is replaced", async () => {
+  const probe = Promise.withResolvers<void>()
+  const refreshed = Promise.withResolvers<void>()
+  let reconnecting = false
+  await using app = await fixture(undefined, false, projectID, async (url) => {
+    if (url.pathname === "/openapi.json") return json(await openapi())
+    if (url.pathname === sendPath("capability")) {
+      await probe.promise
+      return json({ canSend: true })
+    }
+    if (url.pathname === sendPath("status")) return json({ status: "not-started" })
+    if (reconnecting && url.pathname === `/api/session/${sessionID}`) {
+      await refreshed.promise
+      return json({ data: info })
+    }
+  })
+  try {
+    await adopt(app)
+    await app.waitFor(() => sendOps(app).at(-1) === "capability")
+    reconnecting = true
+    app.events.disconnect()
+    await visible(app, "Checking session access")
+    probe.resolve()
+    refreshed.resolve()
+    await visible(app, "Sending from this view is unavailable")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("Review draft")
+    expect(sendOps(app)).toEqual(["capability"])
+  } finally {
+    probe.resolve()
+    refreshed.resolve()
+  }
 })

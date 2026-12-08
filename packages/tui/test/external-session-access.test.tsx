@@ -77,8 +77,9 @@ const document = () => Bun.file(new URL("../../protocol/openapi.json", import.me
 // remains in the current document for ordinary list responses.
 async function legacyDocument() {
   const stock = await document()
-  delete stock.paths[endpoint]
-  delete stock.paths[`${endpoint}/open`]
+  for (const route of Object.keys(stock.paths)) {
+    if (route === endpoint || route.startsWith(`${endpoint}/`)) delete stock.paths[route]
+  }
   delete stock.components.schemas["Session.ReadInfo"]
   stock.paths["/api/session/{sessionID}"].get.responses[200].content["application/json"].schema.properties.data.$ref =
     "#/components/schemas/Session.Info"
@@ -88,7 +89,7 @@ async function legacyDocument() {
 test("classifies the advertised session GET and keeps incomplete documents out of the legacy path", async () => {
   const marked = await document()
   const legacy = await legacyDocument()
-  expect(classifySessionProjection(marked)).toEqual({ kind: "marked", restore: true })
+  expect(classifySessionProjection(marked)).toEqual({ kind: "marked", restore: true, firstSend: true })
   expect(classifySessionProjection(legacy)).toEqual({ kind: "legacy", restore: false })
   expect(classifySessionProjection({ components: marked.components }).kind).toBe("unknown")
   const get = legacy.paths["/api/session/{sessionID}"].get
@@ -103,9 +104,9 @@ test("classifies the advertised session GET and keeps incomplete documents out o
   expect(classifySessionProjection(legacy).kind).toBe("unknown")
 })
 
-test("flag-off stock session waits for an exact read, then Enter sends an ordinary prompt once", async () => {
+test.each(["stock", "modern"])("flag-off %s session waits for an exact read, then Enter sends once", async (kind) => {
   const id = `ses_legacy_${crypto.randomUUID()}`
-  const stock = await legacyDocument()
+  const projection = kind === "stock" ? await legacyDocument() : await document()
   const gate = Promise.withResolvers<void>()
   const sent = Promise.withResolvers<unknown>()
   const writesSeen: string[] = []
@@ -114,7 +115,7 @@ test("flag-off stock session waits for an exact read, then Enter sends an ordina
     args: { sessionID: id },
     config: { ...config, tabs: { mode: "off" } },
     fetch: async (url, request) => {
-      if (url.pathname === "/openapi.json") return json(stock)
+      if (url.pathname === "/openapi.json") return json(projection)
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "fixture", name: "Fixture" }] })
