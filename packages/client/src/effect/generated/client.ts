@@ -2147,6 +2147,7 @@ const EndpointExperimentalExternalSessionFirstSendConfirm =
           sessionID: input["sessionID"],
           text: input["text"],
           reviewID: input["reviewID"],
+          policy: input["policy"],
         },
       }).pipe(Effect.mapError(mapClientError)),
     )

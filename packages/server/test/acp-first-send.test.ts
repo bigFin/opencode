@@ -1,6 +1,8 @@
 import { expect } from "bun:test"
+import { Database as Sqlite } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { OpenCode } from "@opencode/client"
 import { Database } from "@opencode/core/database/database"
@@ -19,58 +21,126 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { Clock, Context, Effect, Result } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { withEnv } from "../../core/test/fixture/env"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
 
 const command = [process.execPath, path.join(import.meta.dir, "fixture", "acp-first-send-agent.ts")] as const
+const disclosure = "The fixture owns its tool policy. OpenCode cancels requests for approval."
+const policyID = "fixture-limited"
+const initialPolicy = "fixture launcher and config v1"
+const latePolicy = "fixture launcher and config with a last-moment verifier refusal"
+const policyFor = (config: string) => ({
+  id: policyID,
+  revision: createHash("sha256").update(config).digest("hex"),
+  disclosure,
+})
+const policy = policyFor(initialPolicy)
+const identity = { id: policy.id, revision: policy.revision }
+type Client = Parameters<NonNullable<AcpBackend.Descriptor["connectExisting"]>>[1]
+const connectFixture = async (
+  cwd: string,
+  client: Client,
+  signal: AbortSignal,
+  sessionId: string,
+  resumeOnly?: true,
+) => {
+  const settings = path.join(cwd, "first-send-mode.json")
+  const expectUpdate =
+    resumeOnly && existsSync(settings) && JSON.parse(readFileSync(settings, "utf8")).setup === "mode-update"
+  const updated = Promise.withResolvers<void>()
+  try {
+    const peer = await connect(
+      command,
+      cwd,
+      {
+        ...client,
+        sessionUpdate: (event) => {
+          if (event.update.sessionUpdate === "current_mode_update") updated.resolve()
+          return client.sessionUpdate(event)
+        },
+      },
+      signal,
+      { sessionId, exact: true, resumeOnly },
+    )
+    if (expectUpdate)
+      await Promise.race([
+        updated.promise,
+        peer.closed.then(() => {
+          throw new Error("Update missing")
+        }),
+      ])
+    return peer
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined
+    if (cause instanceof Error && "code" in cause && cause.code === -32077)
+      throw new RestoreRejection("busy", "Fixture writer is open")
+    throw error
+  }
+}
 const approved: AcpBackend.Descriptor = {
   id: "first-send-fixture",
   name: "First-send fixture",
   providerID: Provider.ID.make("first-send-fixture"),
   command,
   connect,
-  firstSend: true,
+  firstSendPolicy(cwd) {
+    const config = readFileSync(path.join(cwd, "fixture-policy"), "utf8")
+    if (config === "disabled") return
+    return {
+      policy: policyFor(config),
+      connectExisting: (cwd, client, signal, sessionId) => connectFixture(cwd, client, signal, sessionId, true),
+      verify(evidence) {
+        if (evidence.mode !== "fixture-limited") return false
+        if (config !== latePolicy) return true
+        // Make the qualification disappear precisely after the durable mark,
+        // using an independent read so this cannot affect the attempt write.
+        using db = new Sqlite(path.join(cwd, "first-send.sqlite"), { readonly: true })
+        return !db
+          .query(
+            "SELECT 1 FROM kv WHERE key LIKE 'acp-first-send-target/v1/%' AND json_extract(value, '$.kind') = 'attempted'",
+          )
+          .get()
+      },
+    }
+  },
   firstSendFlag: "codex_acp_first_send",
   loadTools: async () => unmappedTools,
   resolve: () => undefined,
-  async connectExisting(cwd, client, signal, sessionId) {
-    try {
-      return await connect(command, cwd, client, signal, { sessionId, exact: true })
-    } catch (error) {
-      const cause = error instanceof Error ? error.cause : undefined
-      if (cause instanceof Error && "code" in cause && cause.code === -32077)
-        throw new RestoreRejection("busy", "Fixture writer is open")
-      throw error
-    }
-  },
+  connectExisting: connectFixture,
 }
 const unapproved: AcpBackend.Descriptor = {
   ...approved,
   id: "opener-only-fixture",
   providerID: Provider.ID.make("opener-only-fixture"),
-  firstSend: undefined,
+  firstSendPolicy: undefined,
 }
 const draft = "  exact fixture draft\nwith a second line  "
 
-const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterSend = true) {
+const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterSend = true, builtins = false) {
   const tmp = yield* tmpdirScoped()
   const directory = tmp.path
   const other = path.join(directory, "other")
   yield* Effect.promise(() => mkdir(other))
+  const setPolicy = (value: string) => Effect.promise(() => Bun.write(path.join(directory, "fixture-policy"), value))
+  yield* setPolicy(initialPolicy)
   yield* Effect.promise(() =>
     Bun.write(
       path.join(directory, "opencode.json"),
       JSON.stringify({
+        plugins: ["-opencode.provider.antigravity"],
         experimental: {
           all_flags: true,
           external_session_restore: true,
           external_session_first_send: firstSend || undefined,
           codex_acp_first_send: adapterSend || undefined,
-          antigravity: false,
+          antigravity: builtins,
+          codex_acp_restore: builtins,
         },
         providers: {
           [approved.providerID]: { package: "", models: { fixed: {} } },
           [unapproved.providerID]: { package: "", models: { fixed: {} } },
+          ...(builtins && { "codex-acp": { package: "" }, antigravity: { package: "" } }),
         },
       }),
     ),
@@ -96,7 +166,7 @@ const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterS
         fs: { filewatcher: false },
         models: { fetch: false },
       },
-      [AcpBackend.node.replace(AcpBackend.layer([approved, unapproved]))],
+      [AcpBackend.node.replace(AcpBackend.layer([approved, unapproved, ...(builtins ? AcpBackend.builtins : [])]))],
     )
     yield* server.pluginsLoaded(directory)
     const database = Context.get(server.context, Database.Service)
@@ -125,9 +195,73 @@ const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterS
       })
     return { service, at, open, client, db: database.db, server, authorization }
   })
-  return { directory, other, start: start(), startAuthenticated: start("fixture-only"), mode, wire }
+  return { directory, other, start: start(), startAuthenticated: start("fixture-only"), mode, wire, setPolicy }
 })
 const project = projectWithFlags()
+
+const localTest = process.platform === "win32" ? it.live.skip : it.live
+localTest("keeps built-in first-send refused with server flags enabled and both restore descriptors available", () =>
+  Effect.gen(function* () {
+    const fixture = yield* projectWithFlags(true, true, true)
+    const fake = path.join(fixture.directory, "agy")
+    const spawned = path.join(fixture.directory, "unexpected-launch")
+    yield* Effect.promise(() => writeFile(fake, `#!/bin/sh\n: > "${spawned}"\nexit 1\n`, { mode: 0o700 }))
+    yield* withEnv(
+      { PATH: `${fixture.directory}${path.delimiter}${process.env.PATH}`, OPENCODE_CODEX_ACP_PATH: fake },
+      () =>
+        Effect.gen(function* () {
+          const host = yield* fixture.start
+          const api = host.client.experimental.externalSession
+          const wrapper = yield* host.open("Fixture:MockBinding")
+          const catalog = yield* Effect.promise(() => api.catalog({ directory: fixture.directory }))
+          for (const adapterID of ["codex-acp", "antigravity"]) {
+            expect(catalog.data.adapters.some((entry) => entry.id === adapterID)).toBe(true)
+            const input = { ...wrapper, directory: fixture.directory, adapterID }
+            yield* host.db.$client.unsafe("UPDATE session_v2 SET external_target = ? WHERE id = ?", [
+              exactTargetKey({
+                directory: fixture.directory,
+                backendID: adapterID,
+                sessionId: input.externalSessionID,
+              }),
+              input.sessionID,
+            ])
+            expect(yield* Effect.promise(() => api.firstSendCapability(input))).toEqual({ canSend: false })
+            expect(yield* Effect.tryPromise(() => api.firstSendReview(input)).pipe(Effect.flip)).toMatchObject({
+              cause: { _tag: "ExternalFirstSendUnavailableError" },
+            })
+          }
+          expect(yield* Effect.promise(() => Bun.file(spawned).exists())).toBe(false)
+          expect((yield* fixture.wire).map((frame) => frame.method)).toEqual(["initialize", "session/resume"])
+        }),
+    )
+  }),
+)
+
+it.live("the SDK writer refuses a last-moment policy failure but never releases a committed attempt", () =>
+  Effect.gen(function* () {
+    const fixture = yield* project
+    const host = yield* fixture.start
+    const input = yield* host.open("Fixture:LateFence")
+    yield* fixture.setPolicy(latePolicy)
+    const api = host.client.experimental.externalSession
+    const destination = { ...input, directory: fixture.directory }
+    const review = yield* Effect.promise(() => api.firstSendReview(destination))
+    const confirmation = {
+      ...destination,
+      reviewID: review.reviewID,
+      policy: { id: review.policy.id, revision: review.policy.revision },
+    }
+    expect(yield* Effect.promise(() => api.firstSendConfirm(confirmation))).toEqual({ status: "unknown" })
+    expect(yield* Effect.promise(() => api.firstSendStatus(destination))).toEqual({ status: "unknown" })
+    const wire = yield* fixture.wire
+    expect(wire.map((frame) => frame.method)).toEqual(["initialize", "session/resume", "initialize", "session/resume"])
+    yield* fixture.setPolicy(initialPolicy)
+    expect(yield* Effect.tryPromise(() => api.firstSendReview(destination)).pipe(Effect.flip)).toMatchObject({
+      cause: { reason: "slot-unavailable" },
+    })
+    expect(yield* fixture.wire).toEqual(wire)
+  }),
+)
 
 it.live("only exposes first-send HTTP capability for a gated, exact, approved wrapper", () =>
   Effect.gen(function* () {
@@ -152,7 +286,7 @@ it.live("only exposes first-send HTTP capability for a gated, exact, approved wr
                 externalSessionID: item.externalSessionID,
               }),
             )
-          expect(yield* capability(input)).toEqual({ canSend: shared && adapter })
+          expect(yield* capability(input)).toEqual(shared && adapter ? { canSend: true, policy } : { canSend: false })
           expect(yield* capability(opener)).toEqual({ canSend: false })
           expect(yield* capability({ ...input, externalSessionID: input.externalSessionID.trimEnd() })).toEqual({
             canSend: false,
@@ -245,9 +379,9 @@ it.live("serves exact first-send confirmation and durable recovery through authe
             expect(response).toEqual({
               status: 200,
               cache: "no-store",
-              body: { reviewID: expect.any(String), expiresAt: expect.any(Number) },
+              body: { reviewID: expect.any(String), expiresAt: expect.any(Number), policy },
             })
-            return { ...item, reviewID: response.body.reviewID as string }
+            return { ...item, reviewID: response.body.reviewID as string, policy: identity }
           })
         const expectStatus = (target: object, body: object) =>
           call("status", target).pipe(
@@ -260,7 +394,7 @@ it.live("serves exact first-send confirmation and durable recovery through authe
           ["capability", target],
           ["status", target],
           ["review", input],
-          ["confirm", { ...input, reviewID: crypto.randomUUID() }],
+          ["confirm", { ...input, reviewID: crypto.randomUUID(), policy: identity }],
         ] as const) {
           expect(yield* call(method, payload, { auth: "" })).toMatchObject({ status: 401 })
           expect(yield* call(method, payload, { auth: "Basic invalid" })).toMatchObject({ status: 401 })
@@ -268,7 +402,7 @@ it.live("serves exact first-send confirmation and durable recovery through authe
         }
         expect(yield* call("capability", target, { origin: listener.url.origin })).toMatchObject({
           status: 200,
-          body: { canSend: true },
+          body: { canSend: true, policy },
         })
         expect(yield* call("review", input, { directory: "relative" })).toMatchObject({ status: 400 })
         expect(yield* call("review", input, { extra: "&directory=%2F" })).toMatchObject({ status: 400 })
@@ -286,15 +420,20 @@ it.live("serves exact first-send confirmation and durable recovery through authe
         const expiring = yield* call("review", input)
         expect(expiring.body.expiresAt).toBe(time + 120_000)
         time = expiring.body.expiresAt
-        expect(yield* call("confirm", { ...input, reviewID: expiring.body.reviewID })).toMatchObject({
+        expect(yield* call("confirm", { ...input, reviewID: expiring.body.reviewID, policy: identity })).toMatchObject({
           status: 409,
           body: { reason: "invalid-review" },
         })
         const busy = yield* review(input)
+        const { policy: _echo, ...legacy } = busy
+        expect(yield* call("confirm", legacy)).toMatchObject({ status: 400 })
+        expect(yield* call("confirm", { ...busy, policy })).toMatchObject({ status: 400 })
         for (const [payload, options] of [
           [{ ...busy, text: text.trim() }, undefined],
           [{ ...busy, externalSessionID: target.externalSessionID.trimEnd() }, undefined],
           [{ ...busy, sessionID: lost.sessionID }, undefined],
+          [{ ...busy, policy: { ...identity, id: "unreviewed" } }, undefined],
+          [{ ...busy, policy: { ...identity, revision: "0".repeat(64) } }, undefined],
           [busy, { directory: fixture.other }],
         ] as const)
           expect(yield* call("confirm", payload, options)).toMatchObject({
@@ -317,6 +456,49 @@ it.live("serves exact first-send confirmation and durable recovery through authe
         expect(yield* call("confirm", failedSetup)).toMatchObject({ status: 409, body: { reason: "setup-failed" } })
         yield* expectStatus(target, { status: "not-attempted" })
         expect((yield* fixture.wire).filter((frame) => frame.method === "session/prompt")).toEqual([])
+
+        const beforeDrift = yield* fixture.wire
+        const stale = yield* review(input)
+        yield* fixture.setPolicy("fixture launcher and config v2")
+        expect(yield* call("capability", target)).toMatchObject({
+          body: { canSend: true, policy: policyFor("fixture launcher and config v2") },
+        })
+        expect(yield* call("confirm", stale)).toMatchObject({ status: 409, body: { reason: "policy-changed" } })
+        yield* fixture.setPolicy(initialPolicy)
+        const removed = yield* review(input)
+        yield* fixture.setPolicy("disabled")
+        expect(yield* call("capability", target)).toMatchObject({ body: { canSend: false } })
+        expect(yield* call("review", input)).toMatchObject({ status: 404 })
+        expect(yield* call("confirm", removed)).toMatchObject({ status: 409, body: { reason: "policy-changed" } })
+        expect(yield* fixture.wire).toEqual(beforeDrift)
+
+        yield* fixture.setPolicy(initialPolicy)
+        const loadOnly = yield* review(input)
+        yield* fixture.mode({ setup: "load-only", wrapper: input.sessionID })
+        expect(yield* call("confirm", loadOnly)).toMatchObject({ status: 409, body: { reason: "unsupported" } })
+        expect((yield* fixture.wire).slice(beforeDrift.length).map((frame) => frame.method)).toEqual(["initialize"])
+        for (const setup of [
+          "missing-mode",
+          "duplicate-mode",
+          "contradictory-mode",
+          "unlisted-mode",
+          "wrong-mode",
+          "mode-update",
+          "config-update",
+          "revision-during-resume",
+        ]) {
+          const pending = yield* review(input)
+          yield* fixture.mode({ setup, wrapper: input.sessionID })
+          expect(yield* call("confirm", pending)).toMatchObject({
+            status: 409,
+            body: { reason: setup === "revision-during-resume" ? "policy-changed" : "policy-unverified" },
+          })
+          yield* expectStatus(target, { status: "not-attempted" })
+        }
+        expect((yield* fixture.wire).slice(beforeDrift.length + 1).map((frame) => frame.method)).toEqual(
+          Array.from({ length: 8 }, () => ["initialize", "session/resume"]).flat(),
+        )
+        yield* fixture.setPolicy(initialPolicy)
 
         const fresh = yield* review(input)
         yield* fixture.mode({ wrapper: input.sessionID })

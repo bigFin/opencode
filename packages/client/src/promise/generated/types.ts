@@ -427,7 +427,7 @@ export type ExternalSessionListPage = {
   nextCursor?: string | undefined
 }
 
-export type ExternalSessionFirstSendReview = { reviewID: string; expiresAt: number }
+export type ExternalSessionHarnessPolicy = { id: string; revision: string; disclosure: string }
 
 export type ExternalSessionFirstSendConfirmation =
   | { status: "unknown" }
@@ -1199,6 +1199,16 @@ export type MachineUpdateResult = {
 export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
+
+export type ExternalSessionFirstSendCapability =
+  | { canSend: false }
+  | { canSend: true; policy: ExternalSessionHarnessPolicy }
+
+export type ExternalSessionFirstSendReview = {
+  reviewID: string
+  expiresAt: number
+  policy: ExternalSessionHarnessPolicy
+}
 
 export type ExternalSessionFirstSendStatus =
   | ExternalSessionFirstSendConfirmation
@@ -3782,6 +3792,8 @@ export type ExternalFirstSendRejectedError = {
     | "review-limit"
     | "slot-unavailable"
     | "setup-failed"
+    | "policy-changed"
+    | "policy-unverified"
     | "missing"
     | "busy"
     | "unsupported"
@@ -5452,7 +5464,7 @@ export type ExperimentalExternalSessionFirstSendCapabilityInput = {
   readonly sessionID: string
 }
 
-export type ExperimentalExternalSessionFirstSendCapabilityOutput = { canSend: boolean }
+export type ExperimentalExternalSessionFirstSendCapabilityOutput = ExternalSessionFirstSendCapability
 
 export type ExperimentalExternalSessionFirstSendReviewInput = {
   readonly directory: string
@@ -5473,6 +5485,7 @@ export type ExperimentalExternalSessionFirstSendConfirmInput = {
   readonly sessionID: string
   readonly text: string
   readonly reviewID: string
+  readonly policy: { readonly id: string; readonly revision: string }
 }
 
 export type ExperimentalExternalSessionFirstSendConfirmOutput = ExternalSessionFirstSendConfirmation

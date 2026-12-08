@@ -2,6 +2,7 @@ export * as AcpBackend from "./backend.js"
 
 import type { Model } from "@opencode/schema/model"
 import type { Client } from "@agentclientprotocol/sdk"
+import type { HarnessPolicy } from "@opencode/schema/harness-policy"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option } from "effect"
 import type { connect } from "#acp-connection"
@@ -11,6 +12,7 @@ import { antigravityBackend } from "../../plugin/provider/antigravity/backend.js
 import { codexBackend } from "./codex.js"
 import { Provider } from "../../provider.js"
 import type { ToolAdapter } from "./tool.js"
+import type { PolicyEvidence } from "./policy-evidence.js"
 
 export type Peer = Omit<Awaited<ReturnType<typeof connect>>, "session" | "setConfig" | "extension"> & {
   readonly legacy?: boolean
@@ -22,19 +24,30 @@ type Target = {
   readonly onContextLimit?: (size: number) => Effect.Effect<void>
 }
 
+type ConnectExisting = (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
+
 export interface ExistingDescriptor {
   readonly id: string
   readonly name: string
   readonly providerID: Provider.ID
   readonly flag?: Flag.Key
   // Opt in only when opening never creates a replacement or prompts, and load replay ends before dispatch.
-  readonly connectExisting?: (cwd: string, client: Client, signal: AbortSignal, sessionId: string) => Promise<Peer>
+  readonly connectExisting?: ConnectExisting
   // Optional non-spawning availability check. Negotiated qualification still happens on open.
   readonly existingAvailable?: () => boolean
   // Code-only approval for exactly initialize + list, independent of restore/send.
   readonly listing?: (cwd: string) => ListCommand | undefined
-  // Separate code-only approval for confirmed text sends, with no unapproved tools or actions.
-  readonly firstSend?: true
+  // Code-only qualification. Read the current launcher/config revision without
+  // starting a peer; verify the evidence from the exact peer used to dispatch.
+  readonly firstSendPolicy?: (cwd: string) =>
+    | {
+        readonly policy: typeof HarnessPolicy.Type
+        // Capture the qualified launcher/config for this revision. Use only
+        // the exact resume-only transport; the ordinary opener is not reused.
+        readonly connectExisting: ConnectExisting
+        readonly verify: (evidence: PolicyEvidence) => boolean
+      }
+    | undefined
   readonly firstSendFlag?: Flag.Key
 }
 

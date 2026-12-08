@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from "drizzle-orm"
 import { Clock, Data, Effect, Option, Schema } from "effect"
+import { HarnessPolicy, type HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
 import { randomUUID } from "node:crypto"
 import { Database } from "../../database/database.js"
 import { Environment } from "../../environment/index.js"
@@ -11,6 +12,7 @@ import type { SessionSchema } from "../schema.js"
 import { SessionTable } from "../sql.js"
 import { AcpBackend } from "./backend.js"
 import { openExistingPeer, promptExistingOnce, SETUP_MS } from "./peer.js"
+import { resumePolicy } from "./policy-evidence.js"
 import { exactTargetKey, firstSendReceiptKey } from "./receipt.js"
 import { RestoreRejection } from "./restore-rejection.js"
 
@@ -47,7 +49,10 @@ type Review = Draft & {
   readonly reviewID: string
   readonly expiresAt: number
   readonly directory: string
+  readonly policy: typeof HarnessPolicy.Type
 }
+
+type Confirmation = Draft & { readonly reviewID: string; readonly policy: typeof HarnessPolicyIdentity.Type }
 
 export type Receipt =
   | { readonly status: "not-started" | "reserved" | "not-attempted" | "unknown" }
@@ -63,6 +68,8 @@ export class FirstSendError extends Data.TaggedError("SessionAcp.FirstSendError"
     | "slot-unavailable"
     | "legacy-receipt"
     | "setup-failed"
+    | "policy-changed"
+    | "policy-unverified"
     | RestoreRejection["reason"]
 }> {}
 
@@ -96,6 +103,21 @@ function status(state: State | undefined, now: number, wrapperID: SessionSchema.
 }
 
 const retryable = (receipt: Receipt) => receipt.status === "not-started" || receipt.status === "not-attempted"
+const decodePolicy = Schema.decodeUnknownOption(HarnessPolicy)
+const sameIdentity = (left: typeof HarnessPolicyIdentity.Type, right: typeof HarnessPolicyIdentity.Type) =>
+  left.id === right.id && left.revision === right.revision
+
+function qualification(backend: AcpBackend.ExistingDescriptor, directory: string) {
+  try {
+    const current = backend.firstSendPolicy?.(directory)
+    if (!current || typeof current.verify !== "function" || typeof current.connectExisting !== "function") return
+    const policy = decodePolicy(current.policy, { onExcessProperty: "error" })
+    if (Option.isNone(policy)) return
+    return { verify: current.verify, connectExisting: current.connectExisting, policy: Object.freeze(policy.value) }
+  } catch {
+    return
+  }
+}
 
 const local = Effect.gen(function* () {
   const environment = yield* Environment.Service
@@ -114,7 +136,7 @@ const approved = Effect.fnUntraced(function* (id: string) {
   if (!(yield* flags.enabled("external_session_first_send")) || !(yield* flags.enabled("external_session_restore")))
     return yield* new FirstSendError({ reason: "unavailable" })
   const backend = (yield* backends.existing(flags)).find((entry) => entry.id === id)
-  if (!backend?.firstSend || !backend.connectExisting) return yield* new FirstSendError({ reason: "unavailable" })
+  if (!backend?.firstSendPolicy || !backend.connectExisting) return yield* new FirstSendError({ reason: "unavailable" })
   if (backend.firstSendFlag && !(yield* flags.enabled(backend.firstSendFlag)))
     return yield* new FirstSendError({ reason: "unavailable" })
   return backend
@@ -210,7 +232,14 @@ export const makeFirstSend = Effect.gen(function* () {
   })
 
   return {
-    capability: (destination: Destination) => selectedReceipt(destination).pipe(Effect.map(retryable)),
+    capability: Effect.fnUntraced(function* (destination: Destination) {
+      const binding = yield* selected(destination)
+      const now = yield* Clock.currentTimeMillis
+      const current = qualification(binding.backend, binding.scope.directory)
+      return current && retryable(status(binding.state, now, destination.sessionID))
+        ? { canSend: true as const, policy: current.policy }
+        : { canSend: false as const }
+    }),
     selectedReceipt,
     review: Effect.fnUntraced(function* (input: Draft) {
       if (
@@ -221,6 +250,8 @@ export const makeFirstSend = Effect.gen(function* () {
       )
         return yield* new FirstSendError({ reason: "invalid-draft" })
       const binding = yield* selected(input)
+      const current = qualification(binding.backend, binding.scope.directory)
+      if (!current) return yield* new FirstSendError({ reason: "unavailable" })
       const now = yield* Clock.currentTimeMillis
       if (!retryable(status(binding.state, now, input.sessionID)))
         return yield* new FirstSendError({ reason: "slot-unavailable" })
@@ -234,6 +265,7 @@ export const makeFirstSend = Effect.gen(function* () {
         adapterID: input.adapterID,
         externalSessionID: input.externalSessionID,
         text: input.text,
+        policy: current.policy,
       })
       reviews.set(review.reviewID, {
         review,
@@ -244,7 +276,7 @@ export const makeFirstSend = Effect.gen(function* () {
       return review
     }),
 
-    confirm: Effect.fnUntraced(function* (input: Draft & { readonly reviewID: string }) {
+    confirm: Effect.fnUntraced(function* (input: Confirmation) {
       // A nested transaction could return from the attempt write and then roll
       // it back after dispatch. Never borrow or bypass a caller's transaction.
       if (Option.isSome(yield* Effect.serviceOption(db.$client.transactionService)))
@@ -262,12 +294,24 @@ export const makeFirstSend = Effect.gen(function* () {
         draft.adapterID !== input.adapterID ||
         draft.externalSessionID !== input.externalSessionID ||
         draft.text !== input.text ||
+        !input.policy ||
+        !sameIdentity(input.policy, draft.policy) ||
         draft.directory !== scope.directory ||
         saved.projectID !== scope.projectID ||
         !reviews.delete(input.reviewID)
       )
         return yield* new FirstSendError({ reason: "invalid-review" })
       const binding = yield* selected(draft)
+      const reviewedPolicy = () => {
+        const current = qualification(binding.backend, draft.directory)
+        if (
+          current &&
+          sameIdentity(current.policy, draft.policy) &&
+          current.policy.disclosure === draft.policy.disclosure
+        )
+          return current
+      }
+      if (!reviewedPolicy()) return yield* new FirstSendError({ reason: "policy-changed" })
       const started = yield* Clock.currentTimeMillis
       if (
         started >= draft.expiresAt ||
@@ -308,11 +352,13 @@ export const makeFirstSend = Effect.gen(function* () {
           )
           return yield* Effect.scoped(
             Effect.gen(function* () {
+              const launch = reviewedPolicy()
+              if (!launch) return yield* new FirstSendError({ reason: "policy-changed" })
               const peer = yield* Effect.acquireRelease(
                 Effect.tryPromise({
                   try: (signal) =>
                     openExistingPeer(
-                      binding.backend,
+                      { id: binding.backend.id, connectExisting: launch.connectExisting },
                       { backendID: draft.adapterID, cwd: draft.directory, sessionId: draft.externalSessionID },
                       {
                         requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
@@ -330,17 +376,35 @@ export const makeFirstSend = Effect.gen(function* () {
               )
               if ((yield* approved(draft.adapterID)) !== binding.backend)
                 return yield* new FirstSendError({ reason: "unavailable" })
+              const guard = resumePolicy.get(peer)
+              const checkPolicy = () => {
+                if (!reviewedPolicy()) return "policy-changed" as const
+                const evidence = guard?.evidence()
+                try {
+                  if (evidence && launch.verify(evidence) === true) return
+                } catch {
+                  // A broken verifier is not positive evidence.
+                }
+                return "policy-unverified" as const
+              }
+              const refusal = checkPolicy()
+              if (refusal) return yield* new FirstSendError({ reason: refusal })
+              // Check before the durable mark and again at the SDK frame
+              // writer. Once marked, even a blocked write stays uncertain.
+              guard?.arm(() => checkPolicy() === undefined)
               const marked = yield* db.$client
                 .withTransaction(
                   Effect.gen(function* () {
                     // Read the clock after acquiring SQLite's writer lock.
                     const time = yield* Clock.currentTimeMillis
                     if (time >= started + RESERVATION_MS) return false
+                    const refusal = checkPolicy()
+                    if (refusal) return refusal
                     return Boolean(yield* update(binding, reservation, attempted, time))
                   }),
                 )
                 .pipe(Effect.orDie, Effect.withTracerEnabled(false))
-              if (!marked) return yield* new FirstSendError({ reason: "slot-unavailable" })
+              if (marked !== true) return yield* new FirstSendError({ reason: marked || "slot-unavailable" })
 
               // After this commit, any failure (even before bytes hit the wire)
               // is uncertain. Never release or retry this slot.

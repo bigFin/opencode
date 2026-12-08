@@ -2928,7 +2928,12 @@ export type ExperimentalExternalSessionFirstSendCapabilityInput = {
   readonly externalSessionID: string
   readonly sessionID: Session.ID
 }
-export type ExperimentalExternalSessionFirstSendCapabilityOutput = { readonly canSend: boolean }
+export type ExperimentalExternalSessionFirstSendCapabilityOutput =
+  | { readonly canSend: false }
+  | {
+      readonly canSend: true
+      readonly policy: { readonly id: string; readonly revision: string; readonly disclosure: string }
+    }
 export type ExperimentalExternalSessionFirstSendCapabilityOperation<E = never> = (
   input: ExperimentalExternalSessionFirstSendCapabilityInput,
 ) => Effect.Effect<ExperimentalExternalSessionFirstSendCapabilityOutput, E>
@@ -2941,7 +2946,11 @@ export type ExperimentalExternalSessionFirstSendReviewInput = {
   readonly sessionID: Session.ID
   readonly text: string
 }
-export type ExperimentalExternalSessionFirstSendReviewOutput = { readonly reviewID: string; readonly expiresAt: number }
+export type ExperimentalExternalSessionFirstSendReviewOutput = {
+  readonly reviewID: string
+  readonly expiresAt: number
+  readonly policy: { readonly id: string; readonly revision: string; readonly disclosure: string }
+}
 export type ExperimentalExternalSessionFirstSendReviewOperation<E = never> = (
   input: ExperimentalExternalSessionFirstSendReviewInput,
 ) => Effect.Effect<ExperimentalExternalSessionFirstSendReviewOutput, E>
@@ -2954,6 +2963,7 @@ export type ExperimentalExternalSessionFirstSendConfirmInput = {
   readonly sessionID: Session.ID
   readonly text: string
   readonly reviewID: string
+  readonly policy: { readonly id: string; readonly revision: string }
 }
 export type ExperimentalExternalSessionFirstSendConfirmOutput =
   | { readonly status: "unknown" }

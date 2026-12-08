@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 
 const record = (item: object) => appendFileSync("first-send-wire.ndjson", `${JSON.stringify(item)}\n`)
@@ -9,6 +9,17 @@ const settings = Bun.file("first-send-mode.json")
 const mode: { setup?: string; turn?: string; wrapper?: string } = (await settings.exists()) ? await settings.json() : {}
 let pending: number | undefined
 let resumed: string | undefined
+const option = {
+  id: "mode",
+  name: "Fixture mode",
+  category: "mode",
+  type: "select",
+  currentValue: "fixture-limited",
+  options: [
+    { value: "fixture-limited", name: "Fixture limited" },
+    { value: "fixture-wide", name: "Fixture wide" },
+  ],
+}
 
 for await (const line of createInterface({ input: process.stdin })) {
   const frame = JSON.parse(line)
@@ -18,7 +29,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "initialize":
       reply({
         protocolVersion: 1,
-        agentCapabilities: mode.setup === "unsupported" ? {} : { sessionCapabilities: { resume: {} } },
+        agentCapabilities:
+          mode.setup === "unsupported"
+            ? {}
+            : mode.setup === "load-only"
+              ? { loadSession: true }
+              : { sessionCapabilities: { resume: {} } },
       })
       break
     case "session/resume":
@@ -28,7 +44,43 @@ for await (const line of createInterface({ input: process.stdin })) {
       else if (mode.setup === "wrong-id") reply({ sessionId: "fixture:other" })
       else {
         resumed = frame.params.sessionId
-        reply({})
+        if (mode.setup === "revision-during-resume") writeFileSync("fixture-policy", "changed during resume")
+        if (mode.setup === "config-update")
+          send({
+            method: "session/update",
+            params: {
+              sessionId: resumed,
+              update: {
+                sessionUpdate: "config_option_update",
+                configOptions: [{ ...option, currentValue: "fixture-wide" }],
+              },
+            },
+          })
+        reply(
+          mode.setup === "missing-mode"
+            ? {}
+            : {
+                configOptions:
+                  mode.setup === "duplicate-mode"
+                    ? [option, { ...option, id: "mode2" }]
+                    : mode.setup === "unlisted-mode"
+                      ? [{ ...option, options: [] }]
+                      : mode.setup === "wrong-mode"
+                        ? [{ ...option, currentValue: "fixture-wide" }]
+                        : [option],
+                ...(mode.setup === "contradictory-mode" && {
+                  modes: { currentModeId: "fixture-wide", availableModes: [] },
+                }),
+              },
+        )
+        if (mode.setup === "mode-update")
+          send({
+            method: "session/update",
+            params: {
+              sessionId: resumed,
+              update: { sessionUpdate: "current_mode_update", currentModeId: "fixture-wide" },
+            },
+          })
       }
       break
     case "session/prompt": {

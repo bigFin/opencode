@@ -16635,18 +16635,11 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "ExternalSession.FirstSendCapability",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "canSend": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": ["canSend"],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/ExternalSession.FirstSendCapability"
                 }
               }
             }
@@ -16712,7 +16705,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Checks the exact read-only wrapper and adapter approval without contacting the harness. False is not permission to use the normal composer.",
+        "description": "Experimental: may change without compatibility guarantees. Returns the current qualified policy for an eligible read-only wrapper without contacting the harness. False is not permission to use the normal composer.",
         "summary": "Check external first-send capability",
         "requestBody": {
           "content": {
@@ -16827,7 +16820,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Returns a process-local, short-lived review token. This does not send anything.",
+        "description": "Experimental: may change without compatibility guarantees. Returns a process-local, short-lived review token and the frozen harness policy. This does not send anything.",
         "summary": "Review an exact external first-send draft",
         "requestBody": {
           "content": {
@@ -16942,7 +16935,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Requires the exact reviewed destination and text. Never retry an unknown attempt. No transcript or Stop control is provided.",
+        "description": "Experimental: may change without compatibility guarantees. Requires the exact reviewed destination, text, and policy identity, then verifies the live peer before dispatch. Never retry an unknown attempt. No transcript or Stop control is provided.",
         "summary": "Confirm the reviewed external draft",
         "requestBody": {
           "content": {
@@ -22334,6 +22327,8 @@
               "review-limit",
               "slot-unavailable",
               "setup-failed",
+              "policy-changed",
+              "policy-unverified",
               "missing",
               "busy",
               "unsupported",
@@ -22505,6 +22500,35 @@
         "required": ["sessionID", "adapterID", "externalSessionID", "readOnly", "history"],
         "additionalProperties": false
       },
+      "ExternalSession.FirstSendCapability": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "canSend": {
+                "type": "boolean",
+                "enum": [false]
+              }
+            },
+            "required": ["canSend"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "canSend": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "policy": {
+                "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
+              }
+            },
+            "required": ["canSend", "policy"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "ExternalSession.FirstSendConfirm": {
         "type": "object",
         "properties": {
@@ -22529,9 +22553,12 @@
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
             "format": "uuid"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ExternalSession.PolicyIdentity"
           }
         },
-        "required": ["adapterID", "externalSessionID", "sessionID", "text", "reviewID"],
+        "required": ["adapterID", "externalSessionID", "sessionID", "text", "reviewID", "policy"],
         "additionalProperties": false
       },
       "ExternalSession.FirstSendConfirmation": {
@@ -22620,9 +22647,12 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
           }
         },
-        "required": ["reviewID", "expiresAt"],
+        "required": ["reviewID", "expiresAt", "policy"],
         "additionalProperties": false
       },
       "ExternalSession.FirstSendStatus": {
@@ -22657,6 +22687,31 @@
             "additionalProperties": false
           }
         ]
+      },
+      "ExternalSession.HarnessPolicy": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "disclosure": {
+            "type": "string",
+            "pattern": "\\S",
+            "allOf": [
+              {
+                "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Cs}]+$"
+              }
+            ],
+            "maxLength": 512
+          }
+        },
+        "required": ["id", "revision", "disclosure"],
+        "additionalProperties": false
       },
       "ExternalSession.ListInput": {
         "type": "object",
@@ -22748,6 +22803,21 @@
           }
         },
         "required": ["adapterID", "externalSessionID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.PolicyIdentity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": ["id", "revision"],
         "additionalProperties": false
       },
       "ExternalSession.Scope": {

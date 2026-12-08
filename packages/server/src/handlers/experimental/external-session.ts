@@ -69,6 +69,9 @@ const sendRefusal = {
   "review-limit": "Too many unexpired reviews.",
   "slot-unavailable": "The reviewed attempt slot is no longer available. Check status before reviewing again.",
   "setup-failed": "The server could not open the exact session for sending. No prompt was sent.",
+  "policy-changed":
+    "The reviewed harness policy changed. No prompt was sent. Review the current policy before trying again.",
+  "policy-unverified": "The server could not verify the reviewed policy on the resumed harness. No prompt was sent.",
 } as const
 
 function sendError(error: FirstSendError) {
@@ -185,10 +188,7 @@ export const makeExternalSession = Effect.gen(function* () {
       send(
         query,
         request,
-        firstSend.capability(payload).pipe(
-          Effect.orElseSucceed(() => false),
-          Effect.map((canSend) => ({ canSend })),
-        ),
+        firstSend.capability(payload).pipe(Effect.orElseSucceed(() => ({ canSend: false as const }))),
       ),
     firstSendReview: (
       query: Query,
@@ -199,7 +199,7 @@ export const makeExternalSession = Effect.gen(function* () {
         query,
         request,
         firstSend.review(payload).pipe(
-          Effect.map(({ reviewID, expiresAt }) => ({ reviewID, expiresAt })),
+          Effect.map(({ reviewID, expiresAt, policy }) => ({ reviewID, expiresAt, policy })),
           Effect.mapError(sendError),
         ),
       ),

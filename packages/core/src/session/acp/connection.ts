@@ -1,6 +1,7 @@
 import type { Client, InitializeResponse } from "@agentclientprotocol/sdk"
 import { execFile, spawn } from "node:child_process"
 import { Writable } from "node:stream"
+import { isPolicyUpdate, resumeMode, resumePolicy } from "./policy-evidence.js"
 import { RestoreRejection } from "./restore-rejection.js"
 
 export type Connect = typeof connect
@@ -10,6 +11,7 @@ type Resume = { sessionId: string; legacy?: boolean } & (
   | { exact?: undefined }
   | {
       exact: true
+      resumeOnly?: true
       qualify?: (response: InitializeResponse) => void
       requireEcho?: true
       resumeRejection?: (cause: unknown) => RestoreRejection | undefined
@@ -179,14 +181,29 @@ export async function connect(
     16 * 1024 * 1024,
   )
   let promptWritten: (() => void) | undefined
+  let policyChanged = false
+  let dispatchAllowed: (() => boolean) | undefined
   // The prompt frame's write is what tells a turn that setup notifications can no longer be told
   // apart from its own, so this marker must not depend on the opt-in trace.
   const connection = new ClientSideConnection(() => client, {
     ...stream,
+    readable:
+      resume?.exact && resume.resumeOnly
+        ? stream.readable.pipeThrough(
+            new TransformStream({
+              transform(message, controller) {
+                if (isPolicyUpdate(message)) policyChanged = true
+                controller.enqueue(message)
+              },
+            }),
+          )
+        : stream.readable,
     writable: new WritableStream({
       async write(message) {
-        const written =
-          message && "method" in message && message.method === "session/prompt" ? promptWritten : undefined
+        const prompt = message && "method" in message && message.method === "session/prompt"
+        if (prompt && dispatchAllowed && (policyChanged || !dispatchAllowed()))
+          throw new Error("ACP peer's first-send policy is no longer verified")
+        const written = prompt ? promptWritten : undefined
         const writer = stream.writable.getWriter()
         try {
           await writer.write(message)
@@ -203,6 +220,8 @@ export async function connect(
     if (resume?.exact) resume.qualify?.(initialized)
     const restoreSession = async (target: NonNullable<typeof resume>) => {
       const params = { cwd, sessionId: target.sessionId, mcpServers: [] }
+      if (target.exact && target.resumeOnly && !initialized.agentCapabilities?.sessionCapabilities?.resume)
+        throw new RestoreRejection("unsupported", "ACP policy setup requires exact resume")
       const restored = await rpc(
         initialized.agentCapabilities?.sessionCapabilities?.resume
           ? connection.resumeSession(params).catch((cause) => {
@@ -232,7 +251,7 @@ export async function connect(
     const session = resume ? await restoreSession(resume) : await rpc(connection.newSession({ cwd, mcpServers: [] }))
     signal.throwIfAborted()
     const sessionId = session.sessionId
-    return {
+    const peer = {
       close,
       closed: Promise.race([connection.closed, reaped]),
       session,
@@ -248,6 +267,20 @@ export async function connect(
         rpc(connection.extMethod(method, { ...params, sessionId })),
       sessionId,
     }
+    if (resume?.exact && resume.resumeOnly) {
+      const evidence = resumeMode(session)
+      const invalidate = () => {
+        policyChanged = true
+      }
+      void peer.closed.then(invalidate, invalidate)
+      resumePolicy.set(peer, {
+        evidence: () => (policyChanged ? undefined : evidence),
+        arm: (allowed) => {
+          dispatchAllowed = allowed
+        },
+      })
+    }
+    return peer
   } catch (cause) {
     await close()
     if (signal.aborted) {

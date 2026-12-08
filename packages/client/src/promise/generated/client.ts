@@ -2302,6 +2302,7 @@ export function make(options: ClientOptions) {
                 sessionID: input["sessionID"],
                 text: input["text"],
                 reviewID: input["reviewID"],
+                policy: input["policy"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 409],

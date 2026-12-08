@@ -1,4 +1,5 @@
 import { Project } from "@opencode/schema/project"
+import { HarnessPolicy, HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { Workspace } from "@opencode/schema/workspace"
@@ -81,12 +82,16 @@ const text = Schema.String.check(Schema.isMaxLength(32 * 1024))
 const reviewID = Schema.String.check(Schema.isUUID())
 const Destination = Schema.Struct(destination).annotate({ identifier: "ExternalSession.FirstSendDestination" })
 const Draft = Schema.Struct({ ...destination, text }).annotate({ identifier: "ExternalSession.FirstSendDraft" })
-const Confirm = Schema.Struct({ ...destination, text, reviewID }).annotate({
+const Confirm = Schema.Struct({ ...destination, text, reviewID, policy: HarnessPolicyIdentity }).annotate({
   identifier: "ExternalSession.FirstSendConfirm",
 })
-const Review = Schema.Struct({ reviewID, expiresAt: Schema.Int }).annotate({
+const Review = Schema.Struct({ reviewID, expiresAt: Schema.Int, policy: HarnessPolicy }).annotate({
   identifier: "ExternalSession.FirstSendReview",
 })
+const Capability = Schema.Union([
+  Schema.Struct({ canSend: Schema.Literal(false) }),
+  Schema.Struct({ canSend: Schema.Literal(true), policy: HarnessPolicy }),
+]).annotate({ identifier: "ExternalSession.FirstSendCapability" })
 const Confirmation = Schema.Union([
   Schema.Struct({ status: Schema.Literal("unknown") }),
   Schema.Struct({
@@ -118,6 +123,8 @@ export class ExternalFirstSendRejectedError extends Schema.TaggedError<ExternalF
       "review-limit",
       "slot-unavailable",
       "setup-failed",
+      "policy-changed",
+      "policy-unverified",
       "missing",
       "busy",
       "unsupported",
@@ -228,9 +235,9 @@ export const ExternalSessionEndpoints = [
     "firstSendCapability",
     "first-send-capability",
     Destination,
-    Schema.Struct({ canSend: Schema.Boolean }),
+    Capability,
     "Check external first-send capability",
-    "Checks the exact read-only wrapper and adapter approval without contacting the harness. False is not permission to use the normal composer.",
+    "Returns the current qualified policy for an eligible read-only wrapper without contacting the harness. False is not permission to use the normal composer.",
   ),
   firstSendEndpoint(
     "firstSendReview",
@@ -238,7 +245,7 @@ export const ExternalSessionEndpoints = [
     Draft,
     Review,
     "Review an exact external first-send draft",
-    "Returns a process-local, short-lived review token. This does not send anything.",
+    "Returns a process-local, short-lived review token and the frozen harness policy. This does not send anything.",
   ),
   firstSendEndpoint(
     "firstSendConfirm",
@@ -246,7 +253,7 @@ export const ExternalSessionEndpoints = [
     Confirm,
     Confirmation,
     "Confirm the reviewed external draft",
-    "Requires the exact reviewed destination and text. Never retry an unknown attempt. No transcript or Stop control is provided.",
+    "Requires the exact reviewed destination, text, and policy identity, then verifies the live peer before dispatch. Never retry an unknown attempt. No transcript or Stop control is provided.",
   ),
   firstSendEndpoint(
     "firstSendStatus",
