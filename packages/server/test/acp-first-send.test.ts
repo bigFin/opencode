@@ -7,12 +7,13 @@ import path from "node:path"
 import { OpenCode } from "@opencode/client"
 import { Database } from "@opencode/core/database/database"
 import { EventTable } from "@opencode/core/event/sql"
+import { Flag } from "@opencode/core/flag"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Provider } from "@opencode/core/provider"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
 import { connect } from "@opencode/core/session/acp/connection"
 import { makeFirstSend } from "@opencode/core/session/acp/first-send"
-import { exactTargetKey } from "@opencode/core/session/acp/receipt"
+import { exactTargetKey, firstSendReceiptKey } from "@opencode/core/session/acp/receipt"
 import { RestoreRejection } from "@opencode/core/session/acp/restore-rejection"
 import { unmappedTools } from "@opencode/core/session/acp/tool"
 import { SessionInboxTable, SessionMessageTable } from "@opencode/core/session/sql"
@@ -117,7 +118,12 @@ const unapproved: AcpBackend.Descriptor = {
 }
 const draft = "  exact fixture draft\nwith a second line  "
 
-const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterSend = true, builtins = false) {
+const projectWithFlags = Effect.fnUntraced(function* (
+  firstSend = true,
+  adapterSend = true,
+  builtins = false,
+  multiTurn = false,
+) {
   const tmp = yield* tmpdirScoped()
   const directory = tmp.path
   const other = path.join(directory, "other")
@@ -133,6 +139,7 @@ const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterS
           all_flags: true,
           external_session_restore: true,
           external_session_first_send: firstSend || undefined,
+          external_session_multi_turn: multiTurn || undefined,
           codex_acp_first_send: adapterSend || undefined,
           antigravity: builtins,
           codex_acp_restore: builtins,
@@ -198,6 +205,288 @@ const projectWithFlags = Effect.fnUntraced(function* (firstSend = true, adapterS
   return { directory, other, start: start(), startAuthenticated: start("fixture-only"), mode, wire, setPolicy }
 })
 const project = projectWithFlags()
+const multiTurnProject = projectWithFlags(true, true, false, true)
+
+it.live("v2 Turn 1 is available without multi-turn and reply text only crosses the confirm response", () =>
+  Effect.gen(function* () {
+    const fixture = yield* project
+    const host = yield* fixture.start
+    const { text, ...target } = yield* host.open("Fixture:EphemeralReply")
+    const destination = { ...target, directory: fixture.directory }
+    const api = host.client.experimental.externalSession
+    expect(yield* Effect.promise(() => api.sendCapability(destination))).toEqual({
+      canSend: true,
+      nextTurn: 1,
+      multiTurn: false,
+      policy,
+    })
+    const call = (operation: string, payload: object) =>
+      Effect.promise(async () => {
+        const response = await host.server.fetch(
+          `http://opencode.local/api/experimental/external-session/send-${operation}?${new URLSearchParams({ directory: fixture.directory })}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ...target, ...payload }),
+          },
+        )
+        const body = await response.json()
+        expect(response.status).toBe(200)
+        expect(response.headers.get("cache-control")).toBe("no-store")
+        return body
+      })
+    yield* call("capability", {})
+    const review = yield* call("review", { text })
+    expect(review).toEqual({
+      reviewID: expect.any(String),
+      attemptID: expect.any(String),
+      turn: 1,
+      expiresAt: expect.any(Number),
+      policy,
+    })
+    expect(review.attemptID).not.toBe(review.reviewID)
+    yield* fixture.mode({ turn: "reply-large", wrapper: target.sessionID })
+    const confirmed = yield* call("confirm", {
+      text,
+      reviewID: review.reviewID,
+      attemptID: review.attemptID,
+      turn: 1,
+      policy: identity,
+    })
+    const receipt = {
+      status: "acknowledged",
+      turn: 1,
+      attemptID: review.attemptID,
+      stopReason: "end_turn",
+      multiTurn: false,
+    }
+    const prefix = "reply:\t赤\n"
+    expect(confirmed).toEqual({
+      ...receipt,
+      replyTruncated: true,
+      replyText: prefix + "a".repeat(32 * 1024 - Buffer.byteLength(prefix) - 3),
+    })
+    expect(yield* call("status", {})).toEqual(receipt)
+    expect(yield* Effect.promise(() => api.sendCapability(destination))).toEqual({ canSend: false })
+    expect(yield* Effect.promise(() => api.firstSendCapability(destination))).toEqual({ canSend: false })
+    expect(yield* Effect.promise(() => api.firstSendStatus(destination))).toEqual({
+      status: "acknowledged",
+      stopReason: "end_turn",
+    })
+    const rows = yield* host.db.$client.unsafe<{ value: string }>(
+      "SELECT value FROM kv WHERE key LIKE 'acp-first-send-target/v1/%'",
+    )
+    expect(rows.map(({ value }) => JSON.parse(value))).toEqual([
+      {
+        kind: "turn-acknowledged",
+        owner: review.reviewID,
+        wrapperID: target.sessionID,
+        attemptID: review.attemptID,
+        turn: 1,
+        stopReason: "end_turn",
+      },
+    ])
+    expect((yield* fixture.wire).find((frame) => frame.journalAtPrompt)).toEqual({ journalAtPrompt: "turn-attempted" })
+  }),
+)
+
+it.live("three reviewed turns share the target fence; busy and lost confirms never approve a competing review", () =>
+  Effect.gen(function* () {
+    const fixture = yield* multiTurnProject
+    const saved = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* fixture.start
+        const { text, ...target } = yield* host.open("Fixture:ThreeTurns")
+        const destination = { ...target, directory: fixture.directory }
+        const draft = { ...destination, text }
+        const api = host.client.experimental.externalSession
+        const capability = Effect.promise(() => api.sendCapability(destination))
+        const review = Effect.promise(() => api.sendReview(draft))
+        const status = Effect.promise(() => api.sendStatus(destination))
+        const confirmation = (reviewed: Effect.Success<typeof review>) => ({
+          ...draft,
+          turn: reviewed.turn,
+          attemptID: reviewed.attemptID,
+          reviewID: reviewed.reviewID,
+          policy: identity,
+        })
+        const confirm = (input: ReturnType<typeof confirmation>) => Effect.tryPromise(() => api.sendConfirm(input))
+        const reject = (input: ReturnType<typeof confirmation>, reason: string) =>
+          confirm(input).pipe(
+            Effect.flip,
+            Effect.tap((error) => Effect.sync(() => expect(error).toMatchObject({ cause: { reason } }))),
+          )
+        const acknowledged = (turn: number, attemptID: string) => ({
+          status: "acknowledged" as const,
+          stopReason: "end_turn" as const,
+          multiTurn: true,
+          turn,
+          attemptID,
+        })
+        yield* fixture.mode({ wrapper: target.sessionID })
+        expect(yield* capability).toEqual({ canSend: true, nextTurn: 1, multiTurn: true, policy })
+        const staleFirst = yield* review
+        const first = yield* review
+        expect(yield* confirm(confirmation(first))).toEqual(acknowledged(1, first.attemptID))
+        expect(yield* capability).toEqual({ canSend: true, nextTurn: 2, multiTurn: true, policy })
+        expect(yield* Effect.promise(() => api.firstSendCapability(destination))).toEqual({ canSend: false })
+        yield* reject(confirmation(staleFirst), "slot-unavailable")
+        yield* reject({ ...confirmation(first), turn: 2 }, "invalid-review")
+        expect(yield* Effect.tryPromise(() => api.firstSendReview(draft)).pipe(Effect.flip)).toMatchObject({
+          cause: { reason: "slot-unavailable" },
+        })
+
+        const revoked = yield* host.at(host.service.sendReview(draft))
+        const flags = yield* host.at(Flag.Service)
+        let checks = 0
+        const changing = Flag.Service.of({
+          ...flags,
+          enabled: (key) =>
+            key === "external_session_multi_turn" ? Effect.sync(() => ++checks === 1) : flags.enabled(key),
+        })
+        expect(
+          yield* host
+            .at(host.service.sendConfirm(revoked).pipe(Effect.provideService(Flag.Service, changing)))
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "unavailable" })
+        expect(checks).toBe(2) // Rechecked after opening the peer, before marking the attempt.
+        expect((yield* fixture.wire).filter((frame) => frame.method === "session/prompt")).toHaveLength(1)
+
+        const competing = yield* review
+        const busy = yield* review
+        yield* fixture.mode({ setup: "busy", wrapper: target.sessionID })
+        yield* reject({ ...confirmation(busy), attemptID: competing.attemptID }, "invalid-review")
+        yield* reject(confirmation(busy), "busy")
+        const prior = { priorTurn: 1, priorStopReason: "end_turn", priorAttemptID: first.attemptID } as const
+        expect(yield* status).toEqual({ status: "not-attempted", turn: 2, ...prior })
+        expect(yield* Effect.promise(() => api.firstSendStatus(destination))).toEqual({
+          status: "acknowledged",
+          stopReason: "end_turn",
+        })
+        expect(yield* capability).toEqual({ canSend: true, nextTurn: 2, multiTurn: true, policy })
+        yield* reject(confirmation(competing), "slot-unavailable")
+
+        yield* fixture.mode({ turn: "reply-short", wrapper: target.sessionID })
+        const second = yield* review
+        expect(yield* confirm(confirmation(second))).toEqual({
+          ...acknowledged(2, second.attemptID),
+          replyText: "reply:\t赤\n",
+        })
+        expect(yield* status).toEqual(acknowledged(2, second.attemptID))
+        expect(yield* capability).toEqual({ canSend: true, nextTurn: 3, multiTurn: true, policy })
+        yield* fixture.mode({ wrapper: target.sessionID })
+        const third = yield* review
+        expect(yield* confirm(confirmation(third))).toEqual(acknowledged(3, third.attemptID))
+        expect(yield* status).toEqual(acknowledged(3, third.attemptID))
+
+        const lost = yield* review
+        const foreign = yield* review
+        yield* fixture.mode({ turn: "lost", wrapper: target.sessionID })
+        const unknown = { status: "unknown", turn: 4, attemptID: lost.attemptID } as const
+        expect(yield* confirm(confirmation(lost))).toEqual(unknown)
+        expect(yield* status).toEqual(unknown)
+        yield* reject(confirmation(foreign), "slot-unavailable")
+        expect(yield* capability).toEqual({ canSend: false })
+        return { destination, unknown }
+      }),
+    )
+    const restarted = yield* fixture.start
+    const api = restarted.client.experimental.externalSession
+    expect(yield* Effect.promise(() => api.sendStatus(saved.destination))).toEqual(saved.unknown)
+    expect(yield* Effect.promise(() => api.sendCapability(saved.destination))).toEqual({ canSend: false })
+    yield* Effect.promise(() => restarted.client.session.remove({ sessionID: saved.destination.sessionID }))
+    const recreated = yield* restarted.open(saved.destination.externalSessionID)
+    const replacement = { ...saved.destination, sessionID: recreated.sessionID }
+    expect(yield* Effect.promise(() => api.sendStatus(replacement))).toEqual({
+      status: "prior-attempt",
+      turn: 4,
+      outcome: "unknown",
+    })
+    expect(yield* Effect.promise(() => api.sendCapability(replacement))).toEqual({ canSend: false })
+    expect((yield* fixture.wire).filter((frame) => frame.method === "session/prompt")).toHaveLength(4)
+  }),
+)
+
+it.live("a crashed Turn 2 reservation preserves the legacy acknowledgement through expiry and rejects stale CAS", () =>
+  Effect.gen(function* () {
+    const fixture = yield* multiTurnProject
+    const saved = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* fixture.start
+        const input = yield* host.open("Fixture:CrashedReservation")
+        const binding = host.at
+        const first = yield* binding(host.service.review(input))
+        yield* fixture.mode({ wrapper: input.sessionID })
+        expect(yield* binding(host.service.confirm(first))).toEqual({ status: "acknowledged", stopReason: "end_turn" })
+        expect(yield* binding(host.service.sendStatus(input))).toEqual({
+          status: "acknowledged",
+          turn: 1,
+          stopReason: "end_turn",
+          multiTurn: true,
+        })
+        const stale = yield* binding(host.service.sendReview(input))
+        const key = firstSendReceiptKey(
+          exactTargetKey({
+            directory: fixture.directory,
+            backendID: input.adapterID,
+            sessionId: input.externalSessionID,
+          }),
+        )
+        const live = yield* Clock.Clock
+        let time = live.currentTimeMillisUnsafe()
+        const clock: Clock.Clock = Object.assign(Object.create(live), {
+          currentTimeMillis: Effect.sync(() => time),
+          currentTimeMillisUnsafe: () => time,
+        })
+        const reservation = {
+          kind: "turn-reserved",
+          owner: crypto.randomUUID(),
+          wrapperID: input.sessionID,
+          attemptID: crypto.randomUUID(),
+          turn: 2,
+          until: time + 10,
+          prior: { wrapperID: input.sessionID, turn: 1, stopReason: "end_turn" },
+        }
+        // Seed the exact durable state left behind if a process dies before the release finalizer.
+        yield* host.db.$client.unsafe("UPDATE kv SET value = ? WHERE key = ?", [JSON.stringify(reservation), key])
+        const status = binding(host.service.sendStatus(input)).pipe(Effect.provideService(Clock.Clock, clock))
+        expect(yield* status).toEqual({
+          status: "reserved",
+          turn: 2,
+          attemptID: reservation.attemptID,
+          priorTurn: 1,
+          priorStopReason: "end_turn",
+        })
+        time = reservation.until
+        expect(yield* status).toEqual({ status: "not-attempted", turn: 2, priorTurn: 1, priorStopReason: "end_turn" })
+        expect(
+          yield* binding(host.service.sendConfirm(stale)).pipe(Effect.provideService(Clock.Clock, clock), Effect.flip),
+        ).toMatchObject({ reason: "slot-unavailable" })
+        return { input, key, clock }
+      }),
+    )
+    const host = yield* fixture.start
+    const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      host.at(effect).pipe(Effect.provideService(Clock.Clock, saved.clock))
+    expect(yield* run(host.service.sendCapability(saved.input))).toEqual({
+      canSend: true,
+      nextTurn: 2,
+      multiTurn: true,
+      policy,
+    })
+    yield* Effect.promise(() => host.client.session.remove({ sessionID: saved.input.sessionID }))
+    const recreated = yield* host.open(saved.input.externalSessionID)
+    expect(yield* run(host.service.sendStatus(recreated))).toEqual({
+      status: "prior-attempt",
+      turn: 1,
+      outcome: "acknowledged",
+    })
+    expect(yield* run(host.service.sendCapability(recreated))).toEqual({ canSend: false })
+    yield* host.db.$client.unsafe("UPDATE kv SET value = ? WHERE key = ?", ["{bad-json", saved.key])
+    expect(yield* run(host.service.sendReview(recreated)).pipe(Effect.flip)).toMatchObject({ reason: "unavailable" })
+    expect((yield* fixture.wire).filter((frame) => frame.method === "session/prompt")).toHaveLength(1)
+  }),
+)
 
 const localTest = process.platform === "win32" ? it.live.skip : it.live
 localTest("keeps built-in first-send refused with server flags enabled and both restore descriptors available", () =>
@@ -287,6 +576,9 @@ it.live("only exposes first-send HTTP capability for a gated, exact, approved wr
               }),
             )
           expect(yield* capability(input)).toEqual(shared && adapter ? { canSend: true, policy } : { canSend: false })
+          expect(yield* Effect.promise(() => api.sendCapability({ ...input, directory: fixture.directory }))).toEqual(
+            shared && adapter ? { canSend: true, nextTurn: 1, multiTurn: false, policy } : { canSend: false },
+          )
           expect(yield* capability(opener)).toEqual({ canSend: false })
           expect(yield* capability({ ...input, externalSessionID: input.externalSessionID.trimEnd() })).toEqual({
             canSend: false,
@@ -703,6 +995,11 @@ it.live("fails closed without both wrapper claims and only reclaims an expired u
           JSON.stringify({ kind: "reserved", owner: "fixture-interrupted", until: Date.now() + 60_000 }),
         ])
         expect(yield* server.at(server.service.receipt(input.sessionID))).toEqual({ status: "reserved" })
+        const v2 = yield* Effect.promise(() =>
+          server.client.experimental.externalSession.sendStatus({ ...input, directory: fixture.directory }),
+        )
+        expect(v2).toMatchObject({ status: "reserved", turn: 1, attemptID: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+        if (v2.status === "reserved") expect(v2.attemptID).not.toBe("fixture-interrupted")
         expect(yield* server.at(server.service.confirm(staleReview)).pipe(Effect.flip)).toMatchObject({
           reason: "slot-unavailable",
         })

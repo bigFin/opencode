@@ -347,6 +347,14 @@ import type {
   ExperimentalExternalSessionFirstSendConfirmOutput,
   ExperimentalExternalSessionFirstSendStatusInput,
   ExperimentalExternalSessionFirstSendStatusOutput,
+  ExperimentalExternalSessionSendCapabilityInput,
+  ExperimentalExternalSessionSendCapabilityOutput,
+  ExperimentalExternalSessionSendReviewInput,
+  ExperimentalExternalSessionSendReviewOutput,
+  ExperimentalExternalSessionSendConfirmInput,
+  ExperimentalExternalSessionSendConfirmOutput,
+  ExperimentalExternalSessionSendStatusInput,
+  ExperimentalExternalSessionSendStatusOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2315,6 +2323,80 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/external-session/first-send-status`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        sendCapability: (input: ExperimentalExternalSessionSendCapabilityInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionSendCapabilityOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/send-capability`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        sendReview: (input: ExperimentalExternalSessionSendReviewInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionSendReviewOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/send-review`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+                text: input["text"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        sendConfirm: (input: ExperimentalExternalSessionSendConfirmInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionSendConfirmOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/send-confirm`,
+              query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+              body: {
+                adapterID: input["adapterID"],
+                externalSessionID: input["externalSessionID"],
+                sessionID: input["sessionID"],
+                text: input["text"],
+                reviewID: input["reviewID"],
+                policy: input["policy"],
+                turn: input["turn"],
+                attemptID: input["attemptID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        sendStatus: (input: ExperimentalExternalSessionSendStatusInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalExternalSessionSendStatusOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/external-session/send-status`,
               query: { directory: input["directory"], workspaceID: input["workspaceID"] },
               body: {
                 adapterID: input["adapterID"],

@@ -115,6 +115,7 @@ async function start(
 
 export type ListCommand = {
   readonly command: readonly [string, ...string[]]
+  readonly env?: NodeJS.ProcessEnv
   readonly qualified: (response: InitializeResponse) => boolean
   readonly ignoredNotifications?: readonly string[]
 }
@@ -128,7 +129,13 @@ export async function listAcpSessions(
   cursor: string | undefined,
   signal: AbortSignal,
 ): Promise<unknown> {
-  const { stream, ClientSideConnection, rpc, close, detach } = await start(listing.command, cwd, signal, 256 * 1024)
+  const { stream, ClientSideConnection, rpc, close, detach } = await start(
+    listing.command,
+    cwd,
+    signal,
+    256 * 1024,
+    listing.env,
+  )
   try {
     const ignored = new Set(listing.ignoredNotifications)
     const connection = new ClientSideConnection(

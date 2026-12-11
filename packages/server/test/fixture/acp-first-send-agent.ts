@@ -9,6 +9,8 @@ const settings = Bun.file("first-send-mode.json")
 const mode: { setup?: string; turn?: string; wrapper?: string } = (await settings.exists()) ? await settings.json() : {}
 let pending: number | undefined
 let resumed: string | undefined
+const update = (sessionId: string | undefined, text: string, sessionUpdate = "agent_message_chunk") =>
+  send({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } })
 const option = {
   id: "mode",
   name: "Fixture mode",
@@ -44,6 +46,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       else if (mode.setup === "wrong-id") reply({ sessionId: "fixture:other" })
       else {
         resumed = frame.params.sessionId
+        if (mode.turn?.startsWith("reply")) update(resumed, "setup-content-must-not-escape")
         if (mode.setup === "revision-during-resume") writeFileSync("fixture-policy", "changed during resume")
         if (mode.setup === "config-update")
           send({
@@ -97,11 +100,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       const journal = row && JSON.parse(row.value)
       const journalAtPrompt = journal?.wrapperID === mode.wrapper ? journal.kind : undefined
       record({ journalAtPrompt })
-      if (journalAtPrompt !== "attempted") throw new Error("No committed attempt at the wire boundary")
+      if (journalAtPrompt !== "attempted" && journalAtPrompt !== "turn-attempted")
+        throw new Error("No committed attempt at the wire boundary")
       if (mode.turn === "lost") process.exit(0)
       if (mode.turn === "invalid") {
         reply({ stopReason: "fixture-invalid" })
         break
+      }
+      if (mode.turn?.startsWith("reply")) {
+        update("fixture:other", "foreign-content-must-not-escape")
+        update(resumed, "thought-content-must-not-escape", "agent_thought_chunk")
+        update(resumed, "\x1b[3")
+        update(resumed, "1mreply:\t\u202e赤\r\n\u009dtitle")
+        update(resumed, "-content\x1b\\\x00")
+        if (mode.turn === "reply-large") {
+          update(resumed, "a".repeat(32 * 1024 - Buffer.byteLength("reply:\t赤\n") - 3))
+          update(resumed, "😀not-included")
+        }
       }
       pending = frame.id
       send({

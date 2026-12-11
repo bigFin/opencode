@@ -17064,6 +17064,466 @@
         }
       }
     },
+    "/api/experimental/external-session/send-capability": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendCapability",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ExternalSession.SendCapability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalSession.SendCapability"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in.",
+        "summary": "Check external send capability",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.FirstSendDestination"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/external-session/send-review": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendReview",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ExternalSession.SendReview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalSession.SendReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Returns a short-lived bearer review and a separate, non-authorizing attempt ID. This does not send anything.",
+        "summary": "Review an exact external message",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.FirstSendDraft"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/external-session/send-confirm": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendConfirm",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ExternalSession.SendConfirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalSession.SendConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Verifies the reviewed turn, draft, and live policy before sending once. Only this response can include the bounded, unsaved reply text. Never retry an unknown attempt.",
+        "summary": "Confirm an exact reviewed external message",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.SendConfirm"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/external-session/send-status": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendStatus",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ExternalSession.SendStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalSession.SendStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Reads the durable outcome without contacting the harness. Recover a confirmation only from an acknowledgement of the exact turn and attempt ID. This endpoint never returns reply text.",
+        "summary": "Read the external send status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.FirstSendDestination"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -21271,6 +21731,9 @@
               "external_session_first_send": {
                 "type": "boolean"
               },
+              "external_session_multi_turn": {
+                "type": "boolean"
+              },
               "external_session_list": {
                 "type": "boolean"
               },
@@ -22835,6 +23298,325 @@
         },
         "required": ["directory", "workspaceID", "projectID"],
         "additionalProperties": false
+      },
+      "ExternalSession.SendCapability": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "canSend": {
+                "type": "boolean",
+                "enum": [false]
+              }
+            },
+            "required": ["canSend"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "canSend": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "nextTurn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "multiTurn": {
+                "type": "boolean"
+              },
+              "policy": {
+                "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
+              }
+            },
+            "required": ["canSend", "nextTurn", "multiTurn", "policy"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ExternalSession.SendConfirm": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "externalSessionID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4096
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "reviewID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ExternalSession.PolicyIdentity"
+          },
+          "turn": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "attemptID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          }
+        },
+        "required": ["adapterID", "externalSessionID", "sessionID", "text", "reviewID", "policy", "turn", "attemptID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.SendConfirmation": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["unknown"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "attemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              }
+            },
+            "required": ["status", "turn", "attemptID"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["acknowledged"]
+              },
+              "stopReason": {
+                "type": "string",
+                "enum": ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "multiTurn": {
+                "type": "boolean"
+              },
+              "attemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              },
+              "replyText": {
+                "type": "string",
+                "maxLength": 32768
+              },
+              "replyTruncated": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["status", "stopReason", "turn", "multiTurn", "attemptID"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ExternalSession.SendReview": {
+        "type": "object",
+        "properties": {
+          "reviewID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "attemptID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "turn": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
+          }
+        },
+        "required": ["reviewID", "attemptID", "turn", "expiresAt", "policy"],
+        "additionalProperties": false
+      },
+      "ExternalSession.SendStatus": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["not-started"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["not-attempted"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "priorTurn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "priorStopReason": {
+                "type": "string",
+                "enum": ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]
+              },
+              "priorAttemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              }
+            },
+            "required": ["status", "turn"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["reserved"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "attemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              },
+              "priorTurn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "priorStopReason": {
+                "type": "string",
+                "enum": ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]
+              },
+              "priorAttemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              }
+            },
+            "required": ["status", "turn", "attemptID"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["unknown"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "attemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              }
+            },
+            "required": ["status", "turn"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["acknowledged"]
+              },
+              "stopReason": {
+                "type": "string",
+                "enum": ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "multiTurn": {
+                "type": "boolean"
+              },
+              "attemptID": {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
+              }
+            },
+            "required": ["status", "stopReason", "turn", "multiTurn"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["prior-attempt"]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": ["unknown", "acknowledged"]
+              },
+              "turn": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": ["status", "outcome", "turn"],
+            "additionalProperties": false
+          }
+        ]
       },
       "FileDiff.Info": {
         "type": "object",

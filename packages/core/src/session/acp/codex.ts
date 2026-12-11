@@ -36,10 +36,22 @@ function operatorExecutable(executable: string | undefined) {
   return { path: executable, stat }
 }
 
-function privateProfile(profile: string | undefined) {
+function privateProfile(profile: string | undefined, exactMode = false) {
   if (!profile || realpathSync(profile) !== profile) return
   const stat = statSync(profile)
-  if (stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0) return profile
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.()) return
+  if (exactMode ? (stat.mode & 0o7777) === 0o700 : (stat.mode & 0o077) === 0) return profile
+}
+
+function scopedList() {
+  try {
+    const launcher = operatorExecutable(process.env.OPENCODE_CODEX_SCOPED_LIST_PATH)
+    const binary = operatorExecutable(process.env.OPENCODE_CODEX_BINARY_PATH)
+    const profile = privateProfile(process.env.OPENCODE_CODEX_PROFILE_PATH, true)
+    if (launcher && binary && profile) return { launcher, binary, profile }
+  } catch {
+    return
+  }
 }
 
 function scopedRestore() {
@@ -83,9 +95,20 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
   restoreOnly: true,
   flag: "codex_acp_restore",
   firstSendFlag: "codex_acp_first_send",
-  existingAvailable: () => launcher() !== undefined || scopedRestore() !== undefined,
+  existingAvailable: () =>
+    (process.env.OPENCODE_CODEX_SCOPED_LIST_PATH === undefined ? launcher() : scopedList()) !== undefined ||
+    scopedRestore() !== undefined,
   listing(cwd) {
     if (cwd.trim() !== cwd) return // The pinned adapter trims its cwd filter.
+    if (process.env.OPENCODE_CODEX_SCOPED_LIST_PATH !== undefined) {
+      const list = scopedList()
+      if (!list) return
+      return {
+        command: [list.launcher.path, "--codex-binary", list.binary.path, "--profile", list.profile],
+        env: {},
+        qualified: ({ agentInfo }) => qualifiedAdapter(agentInfo),
+      }
+    }
     const executable = launcher()
     if (!executable) return
     return {

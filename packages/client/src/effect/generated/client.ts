@@ -343,6 +343,14 @@ import type {
   ExperimentalExternalSessionFirstSendConfirmOutput,
   ExperimentalExternalSessionFirstSendStatusInput,
   ExperimentalExternalSessionFirstSendStatusOutput,
+  ExperimentalExternalSessionSendCapabilityInput,
+  ExperimentalExternalSessionSendCapabilityOutput,
+  ExperimentalExternalSessionSendReviewInput,
+  ExperimentalExternalSessionSendReviewOutput,
+  ExperimentalExternalSessionSendConfirmInput,
+  ExperimentalExternalSessionSendConfirmOutput,
+  ExperimentalExternalSessionSendStatusInput,
+  ExperimentalExternalSessionSendStatusOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2165,6 +2173,64 @@ const EndpointExperimentalExternalSessionFirstSendStatus =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalExternalSessionSendCapability =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendCapabilityInput) =>
+    preserveEffect<ExperimentalExternalSessionSendCapabilityOutput>()(
+      raw["externalSession.sendCapability"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionSendReview =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendReviewInput) =>
+    preserveEffect<ExperimentalExternalSessionSendReviewOutput>()(
+      raw["externalSession.sendReview"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          text: input["text"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionSendConfirm =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendConfirmInput) =>
+    preserveEffect<ExperimentalExternalSessionSendConfirmOutput>()(
+      raw["externalSession.sendConfirm"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          text: input["text"],
+          reviewID: input["reviewID"],
+          policy: input["policy"],
+          turn: input["turn"],
+          attemptID: input["attemptID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionSendStatus =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendStatusInput) =>
+    preserveEffect<ExperimentalExternalSessionSendStatusOutput>()(
+      raw["externalSession.sendStatus"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2245,6 +2311,10 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     firstSendReview: EndpointExperimentalExternalSessionFirstSendReview(raw),
     firstSendConfirm: EndpointExperimentalExternalSessionFirstSendConfirm(raw),
     firstSendStatus: EndpointExperimentalExternalSessionFirstSendStatus(raw),
+    sendCapability: EndpointExperimentalExternalSessionSendCapability(raw),
+    sendReview: EndpointExperimentalExternalSessionSendReview(raw),
+    sendConfirm: EndpointExperimentalExternalSessionSendConfirm(raw),
+    sendStatus: EndpointExperimentalExternalSessionSendStatus(raw),
   },
 })
 

@@ -386,10 +386,127 @@ test.each(["disabled", "direct", "wrong-project"])("no injected controls in %s v
   expect(app.writes).toEqual([])
 })
 
-const openapi = () => Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
 const sendPath = (op: string) => `${endpoint}/first-send-${op}`
+const turnPath = (op: string) => `${endpoint}/send-${op}`
+const currentOpenApi = () => Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
+const openapi = async () => {
+  const document = await currentOpenApi()
+  for (const op of ["capability", "review", "confirm", "status"]) delete document.paths[turnPath(op)]
+  return document
+}
 const sendOps = (app: { writes: string[] }) => app.writes.map((route) => route.slice(sendPath("").length))
 const exactTarget = { sessionID, adapterID: "fixture", externalSessionID }
+
+test("v2 shows an unsaved plain-text reply and recovers a dropped later confirm only by exact attempt and turn", async () => {
+  const operations: string[] = []
+  const reviewed: { text: string; reviewID: string; attemptID: string; turn: number }[] = []
+  const confirms: unknown[] = []
+  let turn = 1
+  let status: object | undefined = { status: "not-started" }
+  const ack = (turn: number, attemptID: string) => ({
+    status: "acknowledged",
+    turn,
+    attemptID,
+    multiTurn: true,
+    stopReason: "end_turn",
+  })
+  await using app = await fixture(undefined, false, projectID, async (url, request) => {
+    if (url.pathname === "/openapi.json") return json(await currentOpenApi())
+    if (!url.pathname.startsWith(turnPath(""))) return
+    const op = url.pathname.slice(turnPath("").length)
+    operations.push(op)
+    if (op === "capability") return json({ canSend: true, nextTurn: turn, multiTurn: true, policy })
+    if (op === "status") return status ? json(status) : new Response(null, { status: 503 })
+    if (op === "review") {
+      const { text } = await request.json()
+      const review = { text, reviewID: crypto.randomUUID(), attemptID: crypto.randomUUID(), turn }
+      reviewed.push(review)
+      const { text: _text, ...publicReview } = review
+      return json({ ...publicReview, expiresAt: Date.now() + 60_000, policy })
+    }
+    if (op === "confirm") {
+      const body = await request.json()
+      confirms.push(body)
+      if (body.turn === 1) {
+        status = ack(body.turn, body.attemptID)
+        turn = 2
+        return json({ ...status, replyText: "**literal reply**\n(no markdown)", replyTruncated: true })
+      }
+      // The request was admitted, but the full confirm response never arrived.
+      return new Response('{"status":', { headers: { "content-type": "application/json" } })
+    }
+  })
+  await adopt(app)
+  await focused(app)
+  await app.mockInput.typeText("first draft")
+  app.mockInput.pressKey("e", { ctrl: true })
+  await visible(app, "Review external message — Turn 1")
+  send(app)
+  const first = await visible(app, "Compose next message")
+  expect(first).toContain("acknowledged Turn 1")
+  expect(first).toContain("Reply from Fixture CLI (not saved by OpenCode)")
+  expect(first).toContain("**literal reply**")
+  expect(first).toContain("Reply shortened")
+  expect(first).not.toContain("Review draft")
+  expect(operations).toEqual(["capability", "status", "review", "confirm"])
+  app.mockInput.pressKey("n", { ctrl: true })
+  await focused(app)
+  expect(operations.slice(-2).sort()).toEqual(["capability", "status"])
+  expect(editor(app).plainText).toBe("")
+  await app.mockInput.typeText("second draft")
+  app.mockInput.pressKey("e", { ctrl: true })
+  expect(await visible(app, "Review external message — Turn 2")).toContain("Harness policy:")
+  app.mockInput.pressEnter() // Cancel is the default again.
+  await focused(app)
+  expect(confirms).toHaveLength(1)
+  app.mockInput.pressKey("e", { ctrl: true })
+  await visible(app, "Review external message — Turn 2")
+  send(app)
+  await app.waitFor(() => confirms.length === 2 && operations.at(-1) === "status")
+  const uncertain = await visible(app, "It wasn’t resent")
+  expect(uncertain).not.toContain("Compose next message")
+  expect(uncertain).not.toContain("Review draft")
+  expect(confirms).toEqual(
+    [reviewed[0], reviewed[2]].map((review) => ({ ...exactTarget, ...review, policy: identity })),
+  )
+  const beforeReopen = operations.length
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("n")
+  await visible(app, "Ask anything")
+  await adopt(app)
+  expect(await visible(app, "Read first-send status")).toContain("It wasn’t resent")
+  expect(operations.slice(beforeReopen)).toEqual(["status"])
+  const attempt = reviewed[2]!
+  for (const result of [
+    ack(2, reviewed[1]!.attemptID),
+    ack(3, attempt.attemptID),
+    { status: "reserved", turn: 2, attemptID: attempt.attemptID },
+    { status: "unknown", turn: 2, attemptID: attempt.attemptID },
+    undefined,
+  ]) {
+    status = result
+    const before = operations.length
+    app.mockInput.pressKey("r", { ctrl: true })
+    await app.waitFor(() => operations.length > before)
+    const frame = await visible(app, "Read first-send status")
+    expect(frame).toContain("It wasn’t resent")
+    expect(frame).not.toContain("Compose next message")
+    expect(frame).not.toContain("Review draft")
+    app.mockInput.pressKey("n", { ctrl: true })
+    app.mockInput.pressKey("e", { ctrl: true })
+    expect(operations.slice(before)).toEqual(["status"])
+  }
+  status = { ...ack(2, attempt.attemptID), replyText: "unexpected status text must not render" }
+  turn = 3
+  app.mockInput.pressKey("r", { ctrl: true })
+  const recovered = await visible(app, "Only the acknowledgement was recovered")
+  expect(recovered).toContain("acknowledged Turn 2")
+  expect(recovered).toContain("Compose next message")
+  expect(recovered).not.toContain("unexpected status text")
+  expect(recovered).not.toContain("It wasn’t resent")
+  expect(confirms).toHaveLength(2)
+  expect(app.writes.every((route) => route.startsWith(turnPath("")))).toBe(true)
+})
 
 test("SDK rejects old, incomplete, unsafe and changed policies before confirming", async () => {
   let capabilityPolicy: unknown

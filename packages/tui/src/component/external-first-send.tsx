@@ -18,16 +18,33 @@ export type FirstSendDestination = Readonly<{
 }>
 
 type Draft = FirstSendDestination & { readonly text: string }
-type Review = Draft & { readonly reviewID: string; readonly expiresAt: number; readonly policy: FirstSendPolicy }
+type AttemptIdentity = { readonly turn?: number; readonly attemptID?: string }
+type Review = Draft &
+  AttemptIdentity & { readonly reviewID: string; readonly expiresAt: number; readonly policy: FirstSendPolicy }
 const stopReasons = ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"] as const
-type Receipt =
-  | { status: "not-started" | "reserved" | "unknown" | "legacy-receipt" }
-  | {
-      status: "not-attempted"
-      reason?: "busy" | "missing" | "unsupported" | "refused" | "setup-failed" | "policy-changed" | "policy-unverified"
-    }
-  | { status: "acknowledged"; stopReason: (typeof stopReasons)[number] }
-  | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
+type StopReason = (typeof stopReasons)[number]
+type Prior = { priorTurn?: number; priorStopReason?: StopReason; priorAttemptID?: string }
+type Acknowledged = { status: "acknowledged"; stopReason: StopReason; multiTurn?: boolean }
+type Receipt = AttemptIdentity &
+  (
+    | { status: "not-started" | "unknown" | "legacy-receipt" }
+    | ({ status: "reserved" } & Prior)
+    | ({
+        status: "not-attempted"
+        reason?:
+          | "busy"
+          | "missing"
+          | "unsupported"
+          | "refused"
+          | "setup-failed"
+          | "policy-changed"
+          | "policy-unverified"
+      } & Prior)
+    | (Acknowledged & { replyText?: string; replyTruncated?: true })
+    | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
+  )
+
+export type SendOffer = { policy: FirstSendPolicy; nextTurn?: number; multiTurn?: boolean }
 
 // A UI contract, not a wire contract. Only a verified, scoped capability may
 // report a definite pre-dispatch refusal. A thrown confirm is always ambiguous.
@@ -35,13 +52,15 @@ export type ExternalFirstSendCapability = {
   receipt(destination: FirstSendDestination, signal: AbortSignal): Promise<Receipt>
   review(draft: Draft, signal: AbortSignal): Promise<{ status: "ready"; review: Review } | Receipt>
   confirm(review: Review): Promise<Receipt>
+  refresh?(destination: FirstSendDestination, signal: AbortSignal): Promise<SendOffer | undefined>
 } & (
-  | { statusOnly: true; initialReceipt: Receipt; policy?: never }
-  | { statusOnly?: never; initialReceipt?: never; policy: FirstSendPolicy }
+  | { statusOnly: true; initialReceipt?: Receipt; policy?: never; nextTurn?: never; multiTurn?: never }
+  | ({ statusOnly?: never; initialReceipt?: never } & SendOffer)
 )
 
-type Final = Extract<Receipt, { status: "acknowledged" | "prior-attempt" }> | { status: "unknown" | "legacy-receipt" }
-type Attempt = Final | { status: "submitting" }
+type Final = AttemptIdentity &
+  (Acknowledged | Extract<Receipt, { status: "prior-attempt" }> | { status: "unknown" | "legacy-receipt" })
+type Attempt = (Final | (AttemptIdentity & { status: "submitting" })) & { sessionID?: string }
 
 // Retained by the app, keyed by server and canonical target (not wrapper ID).
 // A route change cannot forget an in-flight or ambiguous confirm.
@@ -60,32 +79,42 @@ function final(receipt: Receipt): Final | undefined {
     case "prior-attempt":
       return receipt.outcome === "unknown" || receipt.outcome === "acknowledged" ? receipt : { status: "unknown" }
     case "acknowledged":
-      return stopReasons.includes(receipt.stopReason) ? receipt : { status: "unknown" }
+      // Keep the receipt across navigation, but never retain its reply text.
+      if (stopReasons.includes(receipt.stopReason)) {
+        const { status, stopReason, turn, attemptID, multiTurn } = receipt
+        return { status, stopReason, ...(turn !== undefined && { turn, attemptID, multiTurn }) }
+      }
+      return { status: "unknown" }
   }
 }
 
 function message(receipt: Receipt | Attempt | undefined) {
+  const label = receipt?.turn === undefined ? "" : `Turn ${receipt.turn}: `
   switch (receipt?.status) {
     case "submitting":
-      return "Waiting for the harness to acknowledge the confirmed send…"
+      return `${label}Waiting for the harness to acknowledge the confirmed send…`
     case "reserved":
-      return "The first send is reserved. Read its status before taking a fresh review."
+      return receipt.turn === undefined
+        ? "The first send is reserved. Read its status before taking a fresh review."
+        : `Turn ${receipt.turn} is reserved. Read its status before taking a fresh review.`
     case "not-attempted":
       if (receipt.reason === "busy")
-        return "No prompt was attempted. Close the session in its original harness, then take a fresh review."
+        return `${label}No prompt was attempted. Close the session in its original harness, then take a fresh review.`
       if (receipt.reason === "policy-changed")
-        return "No prompt was attempted. The harness policy changed. Reopen this session to check the current policy."
+        return `${label}No prompt was attempted. The harness policy changed. Reopen this session to check the current policy.`
       if (receipt.reason === "policy-unverified")
-        return "No prompt was attempted. The harness policy could not be verified. Check the server policy before taking a fresh review."
-      return "No prompt was attempted. Take a fresh review before sending."
+        return `${label}No prompt was attempted. The harness policy could not be verified. Check the server policy before taking a fresh review.`
+      return `${label}No prompt was attempted. Take a fresh review before sending.`
     case "unknown":
-      return "The harness may have received this message. It wasn’t resent."
+      return `${label}The harness may have received this message. It wasn’t resent.`
     case "prior-attempt":
+      if (label)
+        return `${label}${receipt.outcome === "unknown" ? "An earlier wrapper attempted this send. Its outcome is unknown. Do not resend." : "The harness acknowledged an earlier wrapper’s send. This does not certify task success."}`
       return receipt.outcome === "unknown"
         ? "An earlier wrapper already attempted the first send. Its outcome is unknown. Do not resend."
         : "The harness acknowledged an earlier wrapper’s first send. This does not certify task success."
     case "acknowledged":
-      return `The harness acknowledged the first send (${receipt.stopReason}). This does not certify task success.`
+      return `The harness acknowledged ${receipt.turn === undefined ? "the first send" : `Turn ${receipt.turn}`} (${receipt.stopReason}). This does not certify task success.`
     case "legacy-receipt":
       return "Older local receipt data prevents verifying whether sending is safe."
   }
@@ -103,20 +132,33 @@ export function ExternalFirstSend(props: {
   const lifetime = new AbortController()
   const [draft, setDraft] = createSignal("")
   const [receipt, setReceipt] = createSignal<Receipt>()
+  const [offer, setOffer] = createSignal<SendOffer | undefined>(props.capability.policy ? props.capability : undefined)
+  const [composingNext, setComposingNext] = createSignal(false)
+  const [reply, setReply] = createSignal<{ text?: string; truncated?: true; recovered?: true }>()
   const [working, setWorking] = createSignal(false)
   const [needsStatus, setNeedsStatus] = createSignal(false)
   const [notice, setNotice] = createSignal<string>()
   const [editor, setEditor] = createSignal<TextareaRenderable>()
+  let replyScroll: ScrollBoxRenderable | undefined
+  const liveEditor = () => {
+    const value = editor()
+    if (value && !value.isDestroyed) return value
+  }
   let activeReview: symbol | undefined
   let pendingReview: AbortController | undefined
   let revision = 0
   const current = () => !lifetime.signal.aborted && props.current()
-  const editable = () =>
-    !props.capability.statusOnly &&
-    !!props.capability.policy &&
-    !needsStatus() &&
-    !props.attempt.get() &&
-    (receipt()?.status === "not-started" || receipt()?.status === "not-attempted")
+  const turnAPI = !!props.capability.refresh || props.capability.nextTurn !== undefined
+  const editable = () => {
+    const next = offer()
+    if (!next || needsStatus()) return false
+    const value = receipt()
+    const retained = props.attempt.get()
+    if (composingNext() && next.nextTurn !== undefined && next.nextTurn > 1)
+      return afterLocalAcknowledgement(value) && nextTurnAfter(value) === next.nextTurn
+    if (retained || (next.nextTurn ?? 1) !== 1) return false
+    return value?.status === "not-started" || (value?.status === "not-attempted" && (value.turn ?? 1) === 1)
+  }
   onCleanup(() => {
     lifetime.abort()
     pendingReview?.abort()
@@ -126,10 +168,79 @@ export function ExternalFirstSend(props: {
   function remember(value: Receipt) {
     const known = final(value)
     const previous = props.attempt.get()
-    if (known && (!previous || (previous.status === "unknown" && known.status !== "unknown"))) {
+    if (previous?.status === "unknown" && previous.attemptID !== undefined) {
+      if (
+        known?.status === "acknowledged" &&
+        previous.sessionID === props.destination.sessionID &&
+        known.attemptID === previous.attemptID &&
+        known.turn === previous.turn
+      ) {
+        props.attempt.set({ ...known, sessionID: props.destination.sessionID })
+        setReply({ recovered: true })
+      }
+    } else if (!turnAPI && known && (!previous || (previous.status === "unknown" && known.status !== "unknown"))) {
       props.attempt.set(known)
     }
     setReceipt(value)
+  }
+
+  function nextTurnAfter(value: Receipt | undefined) {
+    if (value?.status === "acknowledged" && value.multiTurn && value.turn !== undefined) return value.turn + 1
+    if (value?.status === "not-attempted" && value.priorTurn !== undefined) return value.priorTurn + 1
+  }
+
+  function afterLocalAcknowledgement(value: Receipt | undefined) {
+    const known = props.attempt.get()
+    if (!known) return true
+    if (known.status !== "acknowledged" || known.sessionID !== props.destination.sessionID) return false
+    if (value?.status === "acknowledged") return known.turn === value.turn && known.attemptID === value.attemptID
+    if (value?.status === "not-attempted")
+      return known.turn === value.priorTurn && known.attemptID === value.priorAttemptID
+    return false
+  }
+
+  const canComposeNext = () => {
+    const value = receipt()
+    return (
+      !!props.capability.refresh &&
+      !composingNext() &&
+      !working() &&
+      afterLocalAcknowledgement(value) &&
+      nextTurnAfter(value) !== undefined &&
+      (value?.status === "acknowledged" || !!offer()?.multiTurn)
+    )
+  }
+
+  async function composeNext() {
+    if (!current() || !canComposeNext() || dialog.stack.length) return
+    setWorking(true)
+    setNotice(undefined)
+    try {
+      const [next, value] = await Promise.all([
+        props.capability.refresh?.(props.destination, lifetime.signal),
+        props.capability.receipt(props.destination, lifetime.signal),
+      ])
+      if (!current()) return
+      remember(value)
+      if (
+        !next?.multiTurn ||
+        (next.nextTurn ?? 0) < 2 ||
+        nextTurnAfter(value) !== next.nextTurn ||
+        !afterLocalAcknowledgement(value)
+      ) {
+        setNotice("The next turn is not available. No prompt was sent.")
+        return
+      }
+      setOffer(next)
+      setDraft("")
+      setReply(undefined)
+      setNeedsStatus(false)
+      setComposingNext(true)
+    } catch {
+      if (current()) setNotice("Could not check the next turn. No prompt was sent.")
+    } finally {
+      if (current()) setWorking(false)
+    }
   }
 
   async function read() {
@@ -155,7 +266,7 @@ export function ExternalFirstSend(props: {
 
   async function confirm(value: Review, key: symbol) {
     if (!current() || !editable() || activeReview !== key || dialog.key !== key) return
-    if (!sameFirstSendPolicy(props.capability.policy, value.policy)) {
+    if (!sameFirstSendPolicy(offer()?.policy, value.policy)) {
       setNotice("The harness policy changed. No prompt was sent.")
       dialog.clear()
       return
@@ -169,21 +280,41 @@ export function ExternalFirstSend(props: {
     const digest = tokenDigest(value.reviewID)
     if (attempt.consumed.has(digest)) return
     attempt.consumed.add(digest)
-    attempt.set({ status: "submitting" })
+    const previous = attempt.get()
+    const identity = value.attemptID && {
+      turn: value.turn,
+      attemptID: value.attemptID,
+      sessionID: props.destination.sessionID,
+    }
+    attempt.set({ status: "submitting", ...identity })
     dialog.clear()
     try {
       const outcome = await props.capability.confirm(value)
       if (outcome.status === "not-attempted") {
         if (current()) {
-          setReceipt(outcome)
+          setReceipt({ ...outcome, ...identity })
           setNeedsStatus(true)
         }
-        attempt.set(undefined)
+        attempt.set(previous)
       } else {
-        attempt.set(final(outcome) ?? { status: "unknown" })
+        const known = final(outcome)
+        if (
+          identity &&
+          (outcome.attemptID !== identity.attemptID ||
+            outcome.turn !== identity.turn ||
+            (known?.status !== "unknown" && known?.status !== "acknowledged"))
+        )
+          throw new Error("Unmatched send receipt")
+        if (current() && outcome.status === "acknowledged" && known?.status === "acknowledged") {
+          setReply({ text: outcome.replyText, truncated: outcome.replyTruncated })
+          setReceipt(known)
+        }
+        if (current()) setComposingNext(false)
+        attempt.set({ ...(known ?? { status: "unknown" }), ...identity })
       }
     } catch {
-      attempt.set({ status: "unknown" })
+      attempt.set({ status: "unknown", ...identity })
+      if (current()) setComposingNext(false)
       // The confirm reply was lost or untrustworthy. Only read status; a
       // negative or failed read cannot release this local uncertainty lock.
       void read()
@@ -192,7 +323,7 @@ export function ExternalFirstSend(props: {
 
   async function review() {
     if (!current() || !editable() || working() || dialog.stack.length) return
-    const text = editor()?.plainText ?? draft()
+    const text = liveEditor()?.plainText ?? draft()
     if (!text.trim() || !text.isWellFormed() || Buffer.byteLength(text) > 32 * 1024) {
       setNotice("Enter nonblank text of at most 32 KiB.")
       return
@@ -220,7 +351,8 @@ export function ExternalFirstSend(props: {
         props.attempt.consumed.has(tokenDigest(value.reviewID)) ||
         !Number.isFinite(value.expiresAt) ||
         value.expiresAt <= Date.now() ||
-        !sameFirstSendPolicy(props.capability.policy, value.policy) ||
+        !sameFirstSendPolicy(offer()?.policy, value.policy) ||
+        (turnAPI && (value.turn !== offer()?.nextTurn || !value.attemptID || value.attemptID === value.reviewID)) ||
         Object.entries(captured).some(([field, expected]) => value[field as keyof Draft] !== expected)
       ) {
         setNotice("The review did not match this draft, destination, and harness policy. Take a fresh review.")
@@ -231,6 +363,7 @@ export function ExternalFirstSend(props: {
         reviewID: value.reviewID,
         expiresAt: value.expiresAt,
         policy: Object.freeze({ ...value.policy }),
+        ...(value.attemptID && { attemptID: value.attemptID, turn: value.turn }),
       })
       const key = Symbol("external first-send review")
       activeReview = key
@@ -272,15 +405,35 @@ export function ExternalFirstSend(props: {
     ],
   }))
   Keymap.createLayer(() => ({
-    target: editor,
-    enabled: !!editor() && editable() && !dialog.stack.length,
-    commands: [{ bind: "return", title: "Insert newline", group: "Editor", run: () => editor()?.insertText("\n") }],
+    target: liveEditor,
+    enabled: !!liveEditor() && editable() && !dialog.stack.length,
+    commands: [{ bind: "return", title: "Insert newline", group: "Editor", run: () => liveEditor()?.insertText("\n") }],
   }))
   const canRead = () => !editable() && !working() && props.attempt.get()?.status !== "submitting"
   Keymap.createLayer(() => ({
     enabled: canRead() && !dialog.stack.length,
     commands: [{ bind: "ctrl+r", title: "Read first-send status", group: "Session", run: () => void read() }],
   }))
+  Keymap.createLayer(() => ({
+    enabled: canComposeNext() && !dialog.stack.length,
+    commands: [{ bind: "ctrl+n", title: "Compose next message", group: "Session", run: () => void composeNext() }],
+  }))
+  Keymap.createLayer(() => ({
+    enabled: !!reply()?.text && !dialog.stack.length,
+    commands: [
+      { bind: "pageup", title: "Previous reply page", group: "Session", run: () => replyScroll?.scrollBy(-6) },
+      { bind: "pagedown", title: "Next reply page", group: "Session", run: () => replyScroll?.scrollBy(6) },
+    ],
+  }))
+
+  const shownReceipt = () => {
+    const attempt = props.attempt.get()
+    if (attempt?.status === "acknowledged" && attempt.sessionID && attempt.sessionID !== props.destination.sessionID)
+      return receipt()
+    if (attempt?.status === "acknowledged" && turnAPI && receipt()?.status === "not-attempted" && needsStatus())
+      return receipt()
+    return attempt ?? receipt()
+  }
 
   return (
     <box gap={1}>
@@ -288,7 +441,9 @@ export function ExternalFirstSend(props: {
         <textarea
           height={4}
           initialValue={draft()}
-          placeholder="First external message (text only)"
+          placeholder={
+            offer()?.nextTurn ? `Turn ${offer()?.nextTurn} (text only)` : "First external message (text only)"
+          }
           textColor={theme.text.base}
           focusedTextColor={theme.text.base}
           ref={(value) => {
@@ -302,7 +457,7 @@ export function ExternalFirstSend(props: {
           }}
           onContentChange={() => {
             revision++
-            setDraft(editor()?.plainText ?? "")
+            setDraft(liveEditor()?.plainText ?? "")
           }}
         />
         <text fg={theme.text.base} onMouseUp={() => void review()}>
@@ -312,12 +467,38 @@ export function ExternalFirstSend(props: {
       <Show when={working()}>
         <text fg={theme.text.muted}>{editable() ? "Preparing review…" : "Checking first-send status…"}</text>
       </Show>
-      <Show when={message(props.attempt.get() ?? receipt())}>
+      <Show when={message(shownReceipt())}>
         {(status) => (
           <text fg={theme.text.muted} wrapMode="word">
             {status()}
           </text>
         )}
+      </Show>
+      <Show when={reply()?.text}>
+        {(text) => (
+          <box>
+            <text fg={theme.text.base}>{`Reply from ${props.harness} (not saved by OpenCode)`}</text>
+            <scrollbox
+              height={text().length > 160 ? 6 : Math.min(6, Math.max(2, text().split("\n").length))}
+              ref={(value) => (replyScroll = value)}
+            >
+              <text fg={theme.text.base} wrapMode="char">
+                {text()}
+              </text>
+            </scrollbox>
+          </box>
+        )}
+      </Show>
+      <Show when={reply()?.truncated}>
+        <text fg={theme.text.muted}>Reply shortened to fit the 32 KiB limit.</text>
+      </Show>
+      <Show when={reply()?.recovered}>
+        <text fg={theme.text.muted}>Reply text wasn’t received. Only the acknowledgement was recovered.</text>
+      </Show>
+      <Show when={canComposeNext()}>
+        <text fg={theme.text.base} onMouseUp={() => void composeNext()}>
+          Compose next message [Ctrl+N]
+        </text>
       </Show>
       <Show when={notice()}>
         {(detail) => (
@@ -393,7 +574,15 @@ function FirstSendReview(props: { value: Review; harness: string; onConfirm: () 
   }))
   return (
     <DialogLayout
-      header={<DialogHeader title="Review first external message" />}
+      header={
+        <DialogHeader
+          title={
+            props.value.turn === undefined
+              ? "Review first external message"
+              : `Review external message — Turn ${props.value.turn}`
+          }
+        />
+      }
       buttons={<DialogButtons buttons={buttons()} active={active()} onActive={setActive} />}
     >
       <scrollbox height={height()} ref={(value) => (scroll = value)}>

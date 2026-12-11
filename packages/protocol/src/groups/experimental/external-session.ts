@@ -1,6 +1,6 @@
 import { Project } from "@opencode/schema/project"
 import { HarnessPolicy, HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
-import { AbsolutePath } from "@opencode/schema/schema"
+import { AbsolutePath, PositiveInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { Workspace } from "@opencode/schema/workspace"
 import { Schema } from "effect"
@@ -94,11 +94,12 @@ const Capability = Schema.Union([
   Schema.Struct({ canSend: Schema.Literal(false) }),
   Schema.Struct({ canSend: Schema.Literal(true), policy: HarnessPolicy }),
 ]).annotate({ identifier: "ExternalSession.FirstSendCapability" })
+const stopReason = Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"])
 const Confirmation = Schema.Union([
   Schema.Struct({ status: Schema.Literal("unknown") }),
   Schema.Struct({
     status: Schema.Literal("acknowledged"),
-    stopReason: Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]),
+    stopReason,
   }),
 ]).annotate({ identifier: "ExternalSession.FirstSendConfirmation" })
 const Status = Schema.Union([
@@ -109,6 +110,47 @@ const Status = Schema.Union([
     outcome: Schema.Literals(["unknown", "acknowledged"]),
   }),
 ]).annotate({ identifier: "ExternalSession.FirstSendStatus" })
+
+const attemptID = Schema.String.check(Schema.isUUID())
+const turn = PositiveInt
+const SendCapability = Schema.Union([
+  Schema.Struct({ canSend: Schema.Literal(false) }),
+  Schema.Struct({ canSend: Schema.Literal(true), nextTurn: turn, multiTurn: Schema.Boolean, policy: HarnessPolicy }),
+]).annotate({ identifier: "ExternalSession.SendCapability" })
+const SendReview = Schema.Struct({ reviewID, attemptID, turn, expiresAt: Schema.Int, policy: HarnessPolicy }).annotate({
+  identifier: "ExternalSession.SendReview",
+})
+const SendConfirm = Schema.Struct({ ...Confirm.fields, turn, attemptID }).annotate({
+  identifier: "ExternalSession.SendConfirm",
+})
+const acknowledged = { status: Schema.Literal("acknowledged"), stopReason, turn, multiTurn: Schema.Boolean }
+const unknown = { status: Schema.Literal("unknown"), turn }
+const SendConfirmation = Schema.Union([
+  Schema.Struct({ ...unknown, attemptID }),
+  Schema.Struct({
+    ...acknowledged,
+    attemptID,
+    replyText: Schema.optionalKey(text),
+    replyTruncated: Schema.optionalKey(Schema.Literal(true)),
+  }),
+]).annotate({ identifier: "ExternalSession.SendConfirmation" })
+const prior = {
+  priorTurn: Schema.optionalKey(turn),
+  priorStopReason: Schema.optionalKey(stopReason),
+  priorAttemptID: Schema.optionalKey(attemptID),
+}
+const SendStatus = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("not-started") }),
+  Schema.Struct({ status: Schema.Literal("not-attempted"), turn, ...prior }),
+  Schema.Struct({ status: Schema.Literal("reserved"), turn, attemptID, ...prior }),
+  Schema.Struct({ ...unknown, attemptID: Schema.optionalKey(attemptID) }),
+  Schema.Struct({ ...acknowledged, attemptID: Schema.optionalKey(attemptID) }),
+  Schema.Struct({
+    status: Schema.Literal("prior-attempt"),
+    outcome: Schema.Literals(["unknown", "acknowledged"]),
+    turn,
+  }),
+]).annotate({ identifier: "ExternalSession.SendStatus" })
 
 export class ExternalFirstSendUnavailableError extends Schema.TaggedError<ExternalFirstSendUnavailableError>()(
   "ExternalFirstSendUnavailableError",
@@ -172,7 +214,7 @@ const annotations = (method: string, summary: string, description: string) =>
 const errors = [ForbiddenError, InvalidRequestError, LocationNotFoundError, ExternalRestoreUnavailableError] as const
 const sendErrors = [...errors, ExternalFirstSendUnavailableError, ExternalFirstSendRejectedError] as const
 
-const firstSendEndpoint = <const Name extends string, P extends Schema.Top, S extends Schema.Top>(
+const sendEndpoint = <const Name extends string, P extends Schema.Top, S extends Schema.Top>(
   method: Name,
   segment: string,
   payload: P,
@@ -233,7 +275,7 @@ export const ExternalSessionEndpoints = [
         "Opens the exact ID with a configured adapter. Does not prompt, create an external replacement, or import history.",
       ),
     ),
-  firstSendEndpoint(
+  sendEndpoint(
     "firstSendCapability",
     "first-send-capability",
     Destination,
@@ -241,7 +283,7 @@ export const ExternalSessionEndpoints = [
     "Check external first-send capability",
     "Returns the current qualified policy for an eligible read-only wrapper without contacting the harness. False is not permission to use the normal composer.",
   ),
-  firstSendEndpoint(
+  sendEndpoint(
     "firstSendReview",
     "first-send-review",
     Draft,
@@ -249,7 +291,7 @@ export const ExternalSessionEndpoints = [
     "Review an exact external first-send draft",
     "Returns a process-local, short-lived review token and the frozen harness policy. This does not send anything.",
   ),
-  firstSendEndpoint(
+  sendEndpoint(
     "firstSendConfirm",
     "first-send-confirm",
     Confirm,
@@ -257,12 +299,44 @@ export const ExternalSessionEndpoints = [
     "Confirm the reviewed external draft",
     "Requires the exact reviewed destination, text, and policy identity, then verifies the live peer before dispatch. Never retry an unknown attempt. No transcript or Stop control is provided.",
   ),
-  firstSendEndpoint(
+  sendEndpoint(
     "firstSendStatus",
     "first-send-status",
     Destination,
     Status,
     "Read the exact external first-send status",
     "Reads the durable outcome without contacting the harness. Unknown includes an in-flight or interrupted attempt; do not retry.",
+  ),
+  sendEndpoint(
+    "sendCapability",
+    "send-capability",
+    Destination,
+    SendCapability,
+    "Check external send capability",
+    "Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in.",
+  ),
+  sendEndpoint(
+    "sendReview",
+    "send-review",
+    Draft,
+    SendReview,
+    "Review an exact external message",
+    "Returns a short-lived bearer review and a separate, non-authorizing attempt ID. This does not send anything.",
+  ),
+  sendEndpoint(
+    "sendConfirm",
+    "send-confirm",
+    SendConfirm,
+    SendConfirmation,
+    "Confirm an exact reviewed external message",
+    "Verifies the reviewed turn, draft, and live policy before sending once. Only this response can include the bounded, unsaved reply text. Never retry an unknown attempt.",
+  ),
+  sendEndpoint(
+    "sendStatus",
+    "send-status",
+    Destination,
+    SendStatus,
+    "Read the external send status",
+    "Reads the durable outcome without contacting the harness. Recover a confirmation only from an acknowledgement of the exact turn and attempt ID. This endpoint never returns reply text.",
   ),
 ] as const

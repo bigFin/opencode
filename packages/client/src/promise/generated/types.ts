@@ -433,6 +433,45 @@ export type ExternalSessionFirstSendConfirmation =
   | { status: "unknown" }
   | { status: "acknowledged"; stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" }
 
+export type ExternalSessionSendConfirmation =
+  | { status: "unknown"; turn: number; attemptID: string }
+  | {
+      status: "acknowledged"
+      stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+      turn: number
+      multiTurn: boolean
+      attemptID: string
+      replyText?: string
+      replyTruncated?: true
+    }
+
+export type ExternalSessionSendStatus =
+  | { status: "not-started" }
+  | {
+      status: "not-attempted"
+      turn: number
+      priorTurn?: number
+      priorStopReason?: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+      priorAttemptID?: string
+    }
+  | {
+      status: "reserved"
+      turn: number
+      attemptID: string
+      priorTurn?: number
+      priorStopReason?: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+      priorAttemptID?: string
+    }
+  | { status: "unknown"; turn: number; attemptID?: string }
+  | {
+      status: "acknowledged"
+      stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+      turn: number
+      multiTurn: boolean
+      attemptID?: string
+    }
+  | { status: "prior-attempt"; outcome: "unknown" | "acknowledged"; turn: number }
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -1206,6 +1245,18 @@ export type ExternalSessionFirstSendCapability =
 
 export type ExternalSessionFirstSendReview = {
   reviewID: string
+  expiresAt: number
+  policy: ExternalSessionHarnessPolicy
+}
+
+export type ExternalSessionSendCapability =
+  | { canSend: false }
+  | { canSend: true; nextTurn: number; multiTurn: boolean; policy: ExternalSessionHarnessPolicy }
+
+export type ExternalSessionSendReview = {
+  reviewID: string
+  attemptID: string
+  turn: number
   expiresAt: number
   policy: ExternalSessionHarnessPolicy
 }
@@ -2944,6 +2995,7 @@ export type ConfigEntry =
           antigravity?: boolean
           external_session_restore?: boolean
           external_session_first_send?: boolean
+          external_session_multi_turn?: boolean
           external_session_list?: boolean
           codex_acp_restore?: boolean
           codex_acp_first_send?: boolean
@@ -5499,6 +5551,52 @@ export type ExperimentalExternalSessionFirstSendStatusInput = {
 }
 
 export type ExperimentalExternalSessionFirstSendStatusOutput = ExternalSessionFirstSendStatus
+
+export type ExperimentalExternalSessionSendCapabilityInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+}
+
+export type ExperimentalExternalSessionSendCapabilityOutput = ExternalSessionSendCapability
+
+export type ExperimentalExternalSessionSendReviewInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly text: string
+}
+
+export type ExperimentalExternalSessionSendReviewOutput = ExternalSessionSendReview
+
+export type ExperimentalExternalSessionSendConfirmInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly text: string
+  readonly reviewID: string
+  readonly policy: { readonly id: string; readonly revision: string }
+  readonly turn: number
+  readonly attemptID: string
+}
+
+export type ExperimentalExternalSessionSendConfirmOutput = ExternalSessionSendConfirmation
+
+export type ExperimentalExternalSessionSendStatusInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+}
+
+export type ExperimentalExternalSessionSendStatusOutput = ExternalSessionSendStatus
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

@@ -35,6 +35,7 @@ import {
   onCleanup,
   batch,
   Show,
+  untrack,
 } from "solid-js"
 import {
   TuiLifecycleProvider,
@@ -1575,7 +1576,8 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                       })
                       const firstSendTarget = createMemo(() => {
                         if (!externalRestoreEnabled()) return
-                        if (!props.externalFirstSend && !sessionAccess.firstSendSupported()) return
+                        const sendSupported = sessionAccess.sendSupported()
+                        if (!props.externalFirstSend && !sendSupported && !sessionAccess.firstSendSupported()) return
                         const target = binding()
                         const access = status()
                         const server = URL.parse(client.url ?? "")
@@ -1614,6 +1616,7 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                         if (!attempt) firstSendAttempts.set(key, (attempt = createFirstSendAttempt()))
                         const selected = {
                           destination,
+                          sendSupported,
                           harness: target.harness,
                           attempt,
                           current: (): boolean =>
@@ -1640,8 +1643,11 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                         }
                         const controller = new AbortController()
                         onCleanup(() => controller.abort())
+                        const attempt = untrack(selected.attempt.get)
                         void loadExternalFirstSend({
                           ...selected,
+                          statusOnlyOnUnavailable: !!attempt,
+                          locked: attempt?.status === "unknown" || attempt?.status === "submitting",
                           headers: client.headers,
                           signal: controller.signal,
                         }).then((capability) => {

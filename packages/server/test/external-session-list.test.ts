@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import { mkdir, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { OpenCode as PromiseClient } from "@opencode/client"
 import { OpenCode } from "@opencode/client/effect"
@@ -7,6 +7,7 @@ import { Database } from "@opencode/core/database/database"
 import { KVTable } from "@opencode/core/kv/sql"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AcpBackend } from "@opencode/core/session/acp/backend"
+import { codexBackend } from "@opencode/core/session/acp/codex"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Location } from "@opencode/schema/location"
 import { Provider } from "@opencode/schema/provider"
@@ -14,6 +15,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Context, Effect } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { withEnv } from "../../core/test/fixture/env"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
 
@@ -34,6 +36,64 @@ const exactOnly = {
   providerID: Provider.ID.make("fixture-exact"),
   listing: undefined,
 }
+
+// The scoped launcher is a POSIX operator executable.
+const posixTest = process.platform === "win32" ? it.live.skip : it.live
+posixTest("advertises a scoped-list-only Codex adapter without granting exact-ID restore", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const directory = yield* Effect.promise(() => realpath(tmp.path))
+    const launcher = path.join(directory, "list")
+    const profile = path.join(directory, "profile")
+    yield* Effect.promise(async () => {
+      await mkdir(profile, { mode: 0o700 })
+      await writeFile(launcher, "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+      await Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          experimental: {
+            external_session_restore: true,
+            external_session_list: true,
+            codex_acp_restore: true,
+          },
+          providers: { [codexBackend.providerID]: { package: "" } },
+        }),
+      )
+    })
+    yield* withEnv(
+      {
+        OPENCODE_CODEX_SCOPED_LIST_PATH: launcher,
+        OPENCODE_CODEX_BINARY_PATH: launcher,
+        OPENCODE_CODEX_PROFILE_PATH: profile,
+        OPENCODE_CODEX_ACP_PATH: undefined,
+        OPENCODE_CODEX_SCOPED_RESTORE_PATH: undefined,
+      },
+      () =>
+        Effect.gen(function* () {
+          const host = yield* serveRoutes(
+            {
+              database: { path: ":memory:" },
+              config: { directory, claude: false },
+              models: { fetch: false },
+              fs: { filewatcher: false },
+            },
+            [AcpBackend.node.replace(AcpBackend.layer([codexBackend]))],
+          )
+          yield* host.pluginsLoaded(directory)
+          const catalog = yield* Effect.promise(async () => {
+            const response = await host.fetch(
+              `http://opencode.local/api/experimental/external-session?${new URLSearchParams({ directory })}`,
+            )
+            return { status: response.status, body: await response.json() }
+          })
+          expect(catalog).toMatchObject({
+            status: 200,
+            body: { data: { adapters: [{ id: "codex-acp", name: "Codex ACP", exactID: false, listing: true }] } },
+          })
+        }),
+    )
+  }),
+)
 
 it.live("lists opted-in metadata through both clients without booting, opening, writing, or falling back", () =>
   Effect.gen(function* () {

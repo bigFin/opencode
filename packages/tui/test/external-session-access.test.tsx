@@ -89,7 +89,7 @@ async function legacyDocument() {
 test("classifies the advertised session GET and keeps incomplete documents out of the legacy path", async () => {
   const marked = await document()
   const legacy = await legacyDocument()
-  expect(classifySessionProjection(marked)).toEqual({ kind: "marked", restore: true, firstSend: true })
+  expect(classifySessionProjection(marked)).toEqual({ kind: "marked", restore: true, firstSend: true, send: true })
   expect(classifySessionProjection(legacy)).toEqual({ kind: "legacy", restore: false })
   expect(classifySessionProjection({ components: marked.components }).kind).toBe("unknown")
   const get = legacy.paths["/api/session/{sessionID}"].get

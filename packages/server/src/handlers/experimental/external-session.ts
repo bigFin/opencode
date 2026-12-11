@@ -213,6 +213,45 @@ export const makeExternalSession = Effect.gen(function* () {
       payload: Parameters<typeof firstSend.selectedReceipt>[0],
       request: HttpServerRequest.HttpServerRequest,
     ) => send(query, request, firstSend.selectedReceipt(payload).pipe(Effect.mapError(sendError))),
+    sendCapability: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendCapability>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      send(
+        query,
+        request,
+        firstSend.sendCapability(payload).pipe(Effect.orElseSucceed(() => ({ canSend: false as const }))),
+      ),
+    sendReview: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendReview>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) =>
+      send(
+        query,
+        request,
+        firstSend.sendReview(payload).pipe(
+          Effect.map(({ reviewID, attemptID, turn, expiresAt, policy }) => ({
+            reviewID,
+            attemptID,
+            turn,
+            expiresAt,
+            policy,
+          })),
+          Effect.mapError(sendError),
+        ),
+      ),
+    sendConfirm: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendConfirm>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.sendConfirm(payload).pipe(Effect.mapError(sendError))),
+    sendStatus: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendStatus>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.sendStatus(payload).pipe(Effect.mapError(sendError))),
     catalog: (query: Query, request: HttpServerRequest.HttpServerRequest) =>
       scoped(
         query,

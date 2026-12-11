@@ -69,6 +69,12 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("externalSession.firstSendStatus", (ctx) =>
         externalSession.firstSendStatus(ctx.query, ctx.payload, ctx.request),
       )
+      .handle("externalSession.sendCapability", (ctx) =>
+        externalSession.sendCapability(ctx.query, ctx.payload, ctx.request),
+      )
+      .handle("externalSession.sendReview", (ctx) => externalSession.sendReview(ctx.query, ctx.payload, ctx.request))
+      .handle("externalSession.sendConfirm", (ctx) => externalSession.sendConfirm(ctx.query, ctx.payload, ctx.request))
+      .handle("externalSession.sendStatus", (ctx) => externalSession.sendStatus(ctx.query, ctx.payload, ctx.request))
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
       .handle("blob.list", (ctx) => blob.list(ctx.query))
       .handleRaw("blob.create", (ctx) => blob.create(ctx.query, ctx.request))
