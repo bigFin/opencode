@@ -99,12 +99,14 @@ The plugin skips registration where opencode cannot start local processes
   Antigravity's legacy model list and model-selection requirements live in its adapter.
 - Antigravity turns never enter opencode's LLM tool loop and are never wrapped as an
   AI SDK language model or an OpenAI-compatible endpoint.
-- An ACP turn runs only on a top-level local session (including an explicit `opencode run -m antigravity/...`
-  or continuing an existing Antigravity session), for a newly promoted user prompt or synthetic
+- An ACP turn runs on a local top-level session (including an explicit `opencode run -m antigravity/...`
+  or continuing an existing Antigravity session) or on a local subagent session whose ACP model
+  was explicitly requested or configured on the agent profile (implicit inheritance of an ACP
+  parent's model remains refused). Turns dispatch only for a newly promoted user prompt or synthetic
   item stored with `wake: true`: its producer marked it as a result and did not pass `resume: false`.
   These include a background shell's completion, a Code Mode, image or video job's notice, a
   subagent's report, restart recovery's job notice, and synthetic input posted through the HTTP API.
-  Subagent sessions, other synthetic notices, and recovery drains that have no newly promoted
+  Other synthetic notices and recovery drains that have no newly promoted
   eligible input settle without calling the agent, so a crashed or failed turn is never re-run
   automatically. Only results of background work the session started are framed as background
   results: a shell command's, a Code Mode, image or video job's, or a subagent's report, including
@@ -123,7 +125,8 @@ The plugin skips registration where opencode cannot start local processes
   go out when the ACP conversation starts or is rebuilt. A bare leading slash
   command that agy advertised keeps its original prompt blocks.
 - When agy offers both `plan` and `default`, OpenCode selects `plan` for its Plan
-  agent and `default` for Build and custom agents. It uses agy's advertised mode
+  agent and any read-only agent whose policy denies `edit` everywhere, and `default` for
+  writable agents. It uses agy's advertised mode
   config option, or the legacy mode method when only legacy modes support both
   values. The current OpenCode selection applies before user prompts and background
   results, including after resume. OpenCode still evaluates permissions with its
@@ -178,8 +181,9 @@ tool calls while an interactive ACP prompt is active.
   other framing, OpenCode sends it as entered and saves the update for the next
   ordinary prompt.
 - The bridge also offers OpenCode's `shell`, always as a direct tool with
-  `background` and `timeout`, and `subagent`, listing only agents with a model of
-  their own, because a child that inherits the ACP model is refused. A background
+  `background` and `timeout`, and `subagent`, annotating permitted model-less
+  profiles as requiring an explicit `model` because implicit inheritance of an
+  ACP parent's model is refused. A background
   command's completion and a subagent's report start the agent's next turn. Both
   descriptions say that only OpenCode's tools report back to the session.
 - The `subagent` description tells the parent how to brief a new child: give it

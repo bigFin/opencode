@@ -3,13 +3,15 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { AcpBackend } from "../../session/acp/backend.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -17,7 +19,11 @@ import { SubagentJob } from "../../session/subagent-job.js"
 export const name = "subagent"
 
 /** Builds the agent list shown in the subagent tool's description. */
-export const availableSubagents = (agents: ReadonlyArray<Agent.Info>, selected: Agent.Info) => {
+export const availableSubagents = (
+  agents: ReadonlyArray<Agent.Info>,
+  selected: Agent.Info,
+  options?: { readonly requireModelWhenUnconfigured?: boolean },
+) => {
   const available = agents
     .filter(
       (agent) =>
@@ -29,9 +35,12 @@ export const availableSubagents = (agents: ReadonlyArray<Agent.Info>, selected: 
   if (available.length === 0) return undefined
   return [
     "Available subagents:",
-    ...available.map(
-      (agent) => `- ${agent.id}: ${agent.description ?? "This subagent should only be called when explicitly requested."}`,
-    ),
+    ...available.map((agent) => {
+      const desc = agent.description ?? "This subagent should only be called when explicitly requested."
+      const suffix =
+        options?.requireModelWhenUnconfigured && agent.model === undefined ? " (requires explicit model)" : ""
+      return `- ${agent.id}: ${desc}${suffix}`
+    }),
   ].join("\n")
 }
 
@@ -85,8 +94,16 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
+    const backends = yield* Effect.serviceOption(AcpBackend.Service)
+    const flags = yield* Effect.serviceOption(Flag.Service)
 
     const resolveModel = (input: string) => resolveModelRef(models, input)
+    const isAcpModel = (ref: Model.Ref) =>
+      Effect.gen(function* () {
+        if (Option.isNone(backends)) return false
+        const info = yield* models.get(ref.providerID, ref.id)
+        return yield* backends.value.has(ref.providerID, flags, info?.package)
+      })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -156,6 +173,14 @@ export const Plugin = {
                     (error) => new ToolFailure({ message: `Failed to switch subagent session: ${existing.id}`, error }),
                   ),
                 )
+              }
+
+              if (existing === undefined && override === undefined && agent.model === undefined && parent.model !== undefined) {
+                if (yield* isAcpModel(parent.model))
+                  return yield* new ToolFailure({
+                    message:
+                      "ACP subagents require an explicit or agent-configured model (cannot inherit ACP from parent session)",
+                  })
               }
 
               const model = override ?? agent.model ?? parent.model

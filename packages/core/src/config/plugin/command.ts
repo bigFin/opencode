@@ -5,13 +5,16 @@ import type { Entry } from "@opencode/schema/config"
 import { ConfigCommand } from "@opencode/schema/config/command"
 import { AppProcess } from "@opencode/util/process"
 import path from "path"
-import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
+import { Effect, Option, Result, SchemaIssue, SchemaParser } from "effect"
 import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
 import { Command } from "../../command.js"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
+import { Model } from "../../model.js"
 import { Session } from "../../session.js"
+import { AcpBackend } from "../../session/acp/backend.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -37,6 +40,9 @@ export const Plugin = define({
     const shell = yield* ShellSelect.Service
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
+    const models = yield* Effect.serviceOption(Model.Service)
+    const backends = yield* Effect.serviceOption(AcpBackend.Service)
+    const flags = yield* Effect.serviceOption(Flag.Service)
     const subagents = yield* SubagentJob.Service
     const load = Effect.fn("ConfigCommandPlugin.load")(function* () {
       return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
@@ -75,6 +81,22 @@ export const Plugin = define({
                 if (subagent ?? commandAgent?.mode === "subagent") {
                   const parent = yield* sessions.get(input.sessionID)
                   const selected = yield* agents.select(agent ?? parent.agent)
+                  if (
+                    model === undefined &&
+                    selected.info?.model === undefined &&
+                    parent.model !== undefined &&
+                    Option.isSome(backends)
+                  ) {
+                    const parentModel = Option.isSome(models)
+                      ? yield* models.value.get(parent.model.providerID, parent.model.id)
+                      : undefined
+                    if (yield* backends.value.has(parent.model.providerID, flags, parentModel?.package))
+                      return yield* new Command.ExecutionError({
+                        command: name,
+                        message:
+                          "ACP subagents require an explicit or agent-configured model (cannot inherit ACP from parent session)",
+                      })
+                  }
                   const child = yield* sessions.create({
                     parentID: parent.id,
                     title: command.description ?? name,

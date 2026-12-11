@@ -52,6 +52,7 @@ import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
+import { Flag } from "./flag.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
@@ -61,6 +62,7 @@ import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
+import { AcpBackend } from "./session/acp/backend.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
@@ -308,6 +310,18 @@ const layer = Layer.effect(
             : yield* Model.resolveRef(models, model).pipe(
                 Effect.mapError((error) => new InvalidError({ reason: error.reason })),
               )
+        if (resolved === undefined && agent.model === undefined && owner.model !== undefined) {
+          const backends = yield* Effect.serviceOption(AcpBackend.Service)
+          const flags = yield* Effect.serviceOption(Flag.Service)
+          if (Option.isSome(backends)) {
+            const ownerModel = yield* models.get(owner.model.providerID, owner.model.id)
+            if (yield* backends.value.has(owner.model.providerID, flags, ownerModel?.package))
+              return yield* new InvalidError({
+                reason:
+                  "ACP subagents require an explicit or agent-configured model (cannot inherit ACP from parent session)",
+              })
+          }
+        }
         const permission = yield* Permission.Service
         yield* permission
           .assert({

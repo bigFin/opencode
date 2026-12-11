@@ -5,7 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
+import { Cause, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeRepl } from "../../codemode/repl.js"
@@ -17,6 +17,7 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
+import { AcpBackend } from "../../session/acp/backend.js"
 import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
@@ -65,6 +66,8 @@ export const Plugin = {
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
     const repl = yield* CodeModeRepl.Service
+    const backends = yield* Effect.serviceOption(AcpBackend.Service)
+    const flags = yield* Effect.serviceOption(Flag.Service)
     const pluginScope = yield* Effect.scope
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
@@ -187,6 +190,13 @@ export const Plugin = {
           save: [info.id],
           ...Permission.invocation(execution),
         })
+        if (input.model === undefined && info.model === undefined && parent.model !== undefined && Option.isSome(backends)) {
+          const parentModel = yield* models.get(parent.model.providerID, parent.model.id)
+          if (yield* backends.value.has(parent.model.providerID, flags, parentModel?.package))
+            return yield* fail(
+              "ACP subagents require an explicit or agent-configured model (cannot inherit ACP from parent session)",
+            )
+        }
         const model =
           input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
         return { parent, info, model }

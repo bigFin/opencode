@@ -45,6 +45,7 @@ import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
+import { AcpBackend } from "./session/acp/backend.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
@@ -80,6 +81,7 @@ const nodes = [
   WebSearch.node,
   Integration.node,
   Provider.node,
+  AcpBackend.node,
   Model.node,
   ModelResolver.node,
   AISDK.node,

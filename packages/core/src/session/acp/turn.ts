@@ -30,7 +30,7 @@ import { cancelled, output } from "./output.js"
 import { SessionAcpPermission } from "./permission.js"
 import { Location } from "../../location.js"
 import { LocationServiceMap } from "../../location-service-map.js"
-import type { PermissionPolicy } from "../../permission/policy.js"
+import { PermissionPolicy } from "../../permission/policy.js"
 import { ToolOutput } from "../../tool-output.js"
 import { AcpToolBridge } from "./bridge.js"
 import { SubagentTool } from "../../tool/plugin/subagent.js"
@@ -208,8 +208,10 @@ export const make = Effect.gen(function* () {
     bridgeSelection?: AcpToolBridge.Selection
     matchBridge?: boolean
     agent?: Agent.ID
+    readOnly?: boolean
   }) => {
-    const { sessionID, backend, cwd, modelID, account, saved, signal, bridgeSelection, matchBridge, agent } = options
+    const { sessionID, backend, cwd, modelID, account, saved, signal, bridgeSelection, matchBridge, agent, readOnly } =
+      options
     let owner = sessions.get(sessionID)
     if (owner && (owner.closed || owner.backendID !== backend.id || owner.accountKey !== account?.key)) {
       await remove(sessionID, owner)
@@ -346,7 +348,7 @@ export const make = Effect.gen(function* () {
       // Peers without mode support keep the OpenCode agent instructions; only a peer that offers the hook is synchronized.
       if (agent !== undefined && peer.selectAgent) {
         const selectAgent = peer.selectAgent
-        await bounded(peer, () => selectAgent(agent), `Timed out selecting ACP agent ${agent}`)
+        await bounded(peer, () => selectAgent(agent, { readOnly }), `Timed out selecting ACP agent ${agent}`)
       }
     }
     if (!owner) owner = saved ? await restorePeer() : await open()
@@ -414,13 +416,12 @@ export const make = Effect.gen(function* () {
       input.account?.key,
     )
     const selected = Option.isSome(agentRegistry) ? yield* agentRegistry.value.resolve(input.agent) : undefined
-    // An agent without its own model inherits ACP, which cannot run in a child session.
+    // Model-less profiles remain selectable under an ACP parent when the caller passes an explicit model.
     const subagents =
       selected && Option.isSome(agentRegistry)
-        ? SubagentTool.availableSubagents(
-            (yield* agentRegistry.value.list()).filter((agent) => agent.model !== undefined),
-            selected,
-          )
+        ? SubagentTool.availableSubagents(yield* agentRegistry.value.list(), selected, {
+            requireModelWhenUnconfigured: true,
+          })
         : undefined
     const bridgeSelection = Option.isSome(toolRegistry)
       ? yield* AcpToolBridge.select(toolRegistry.value, input.toolPolicy, subagents)
@@ -479,6 +480,8 @@ export const make = Effect.gen(function* () {
                 if (input.unavailable) throw new Error(input.unavailable)
                 const tools = await input.backend.loadTools()
                 signal.throwIfAborted()
+                const editEffects = input.toolPolicy ? PermissionPolicy.reachableEffects(input.toolPolicy, "edit") : undefined
+                const readOnly = editEffects !== undefined && editEffects.size === 1 && editEffects.has("deny")
                 const { owner: selectedOwner, offset } = await preparePeer({
                   sessionID: input.sessionID,
                   backend: input.backend,
@@ -490,6 +493,7 @@ export const make = Effect.gen(function* () {
                   bridgeSelection,
                   matchBridge: true,
                   agent: input.agent,
+                  readOnly,
                 })
                 const peer = selectedOwner.peer
                 const reported = new Set<string>()

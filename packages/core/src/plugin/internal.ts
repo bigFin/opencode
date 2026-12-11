@@ -60,6 +60,7 @@ import { Ripgrep } from "../ripgrep.js"
 import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
+import { AcpBackend } from "../session/acp/backend.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
@@ -178,6 +179,7 @@ const nodes = [
   RipgrepBinary.node,
   Automation.node,
   Session.node,
+  AcpBackend.node,
   SessionCompaction.node,
   SessionInstructions.node,
   SessionSearch.node,
