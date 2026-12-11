@@ -3,6 +3,7 @@ export * as RequestSite from "./request-site"
 import { Effect } from "effect"
 import { HttpMiddleware, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { type CorsOptions, isAllowedRequestOrigin } from "./cors"
+import { isExternalSendPath } from "./middleware/external-send"
 
 // Artifact pages render in sandboxed frames, so their own requests come from an opaque origin.
 const ARTIFACT_VIEW = /^\/api\/experimental\/artifacts\/[^/]+\/view(\/|$)/
@@ -40,7 +41,10 @@ export const middleware = (options?: CorsOptions) =>
       if (!rejected(request, options)) return yield* app
       return HttpServerResponse.jsonUnsafe(
         { _tag: "ForbiddenError", message: "Cross-site requests to the API are not allowed" },
-        { status: 403 },
+        {
+          status: 403,
+          ...(isExternalSendPath(requestPathname(request.url)) && { headers: { "cache-control": "no-store" } }),
+        },
       )
     }),
   )

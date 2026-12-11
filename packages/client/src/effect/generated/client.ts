@@ -351,6 +351,10 @@ import type {
   ExperimentalExternalSessionSendConfirmOutput,
   ExperimentalExternalSessionSendStatusInput,
   ExperimentalExternalSessionSendStatusOutput,
+  ExperimentalExternalSessionSendApprovalPendingInput,
+  ExperimentalExternalSessionSendApprovalPendingOutput,
+  ExperimentalExternalSessionSendApprovalReplyInput,
+  ExperimentalExternalSessionSendApprovalReplyOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2196,6 +2200,7 @@ const EndpointExperimentalExternalSessionSendReview =
           externalSessionID: input["externalSessionID"],
           sessionID: input["sessionID"],
           text: input["text"],
+          interactiveApprovals: input["interactiveApprovals"],
         },
       }).pipe(Effect.mapError(mapClientError)),
     )
@@ -2214,6 +2219,7 @@ const EndpointExperimentalExternalSessionSendConfirm =
           policy: input["policy"],
           turn: input["turn"],
           attemptID: input["attemptID"],
+          approvalToken: input["approvalToken"],
         },
       }).pipe(Effect.mapError(mapClientError)),
     )
@@ -2227,6 +2233,38 @@ const EndpointExperimentalExternalSessionSendStatus =
           adapterID: input["adapterID"],
           externalSessionID: input["externalSessionID"],
           sessionID: input["sessionID"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionSendApprovalPending =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendApprovalPendingInput) =>
+    preserveEffect<ExperimentalExternalSessionSendApprovalPendingOutput>()(
+      raw["externalSession.sendApprovalPending"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          attemptID: input["attemptID"],
+          approvalToken: input["approvalToken"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalExternalSessionSendApprovalReply =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalExternalSessionSendApprovalReplyInput) =>
+    preserveEffect<ExperimentalExternalSessionSendApprovalReplyOutput>()(
+      raw["externalSession.sendApprovalReply"]({
+        query: { directory: input["directory"], workspaceID: input["workspaceID"] },
+        payload: {
+          adapterID: input["adapterID"],
+          externalSessionID: input["externalSessionID"],
+          sessionID: input["sessionID"],
+          attemptID: input["attemptID"],
+          approvalToken: input["approvalToken"],
+          requestID: input["requestID"],
+          decision: input["decision"],
         },
       }).pipe(Effect.mapError(mapClientError)),
     )
@@ -2315,6 +2353,8 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     sendReview: EndpointExperimentalExternalSessionSendReview(raw),
     sendConfirm: EndpointExperimentalExternalSessionSendConfirm(raw),
     sendStatus: EndpointExperimentalExternalSessionSendStatus(raw),
+    sendApprovalPending: EndpointExperimentalExternalSessionSendApprovalPending(raw),
+    sendApprovalReply: EndpointExperimentalExternalSessionSendApprovalReply(raw),
   },
 })
 

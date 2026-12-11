@@ -472,6 +472,16 @@ export type ExternalSessionSendStatus =
     }
   | { status: "prior-attempt"; outcome: "unknown" | "acknowledged"; turn: number }
 
+export type ExternalSessionPendingApproval = {
+  requestID: string
+  attemptID: string
+  kind: "command"
+  command: string
+  cwd: string
+  reason?: string
+  expiresAt: number
+}
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -1251,7 +1261,13 @@ export type ExternalSessionFirstSendReview = {
 
 export type ExternalSessionSendCapability =
   | { canSend: false }
-  | { canSend: true; nextTurn: number; multiTurn: boolean; policy: ExternalSessionHarnessPolicy }
+  | {
+      canSend: true
+      nextTurn: number
+      multiTurn: boolean
+      policy: ExternalSessionHarnessPolicy
+      interactiveApprovals?: true
+    }
 
 export type ExternalSessionSendReview = {
   reviewID: string
@@ -1259,6 +1275,7 @@ export type ExternalSessionSendReview = {
   turn: number
   expiresAt: number
   policy: ExternalSessionHarnessPolicy
+  approvalToken?: string
 }
 
 export type ExternalSessionFirstSendStatus =
@@ -2996,6 +3013,7 @@ export type ConfigEntry =
           external_session_restore?: boolean
           external_session_first_send?: boolean
           external_session_multi_turn?: boolean
+          external_session_approvals?: boolean
           external_session_list?: boolean
           codex_acp_restore?: boolean
           codex_acp_first_send?: boolean
@@ -5569,6 +5587,7 @@ export type ExperimentalExternalSessionSendReviewInput = {
   readonly externalSessionID: string
   readonly sessionID: string
   readonly text: string
+  readonly interactiveApprovals?: true | undefined
 }
 
 export type ExperimentalExternalSessionSendReviewOutput = ExternalSessionSendReview
@@ -5584,6 +5603,7 @@ export type ExperimentalExternalSessionSendConfirmInput = {
   readonly policy: { readonly id: string; readonly revision: string }
   readonly turn: number
   readonly attemptID: string
+  readonly approvalToken?: string | undefined
 }
 
 export type ExperimentalExternalSessionSendConfirmOutput = ExternalSessionSendConfirmation
@@ -5597,6 +5617,32 @@ export type ExperimentalExternalSessionSendStatusInput = {
 }
 
 export type ExperimentalExternalSessionSendStatusOutput = ExternalSessionSendStatus
+
+export type ExperimentalExternalSessionSendApprovalPendingInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly attemptID: string
+  readonly approvalToken?: string | undefined
+}
+
+export type ExperimentalExternalSessionSendApprovalPendingOutput = { pending: ExternalSessionPendingApproval | null }
+
+export type ExperimentalExternalSessionSendApprovalReplyInput = {
+  readonly directory: string
+  readonly workspaceID?: string | undefined
+  readonly adapterID: string
+  readonly externalSessionID: string
+  readonly sessionID: string
+  readonly attemptID: string
+  readonly approvalToken?: string | undefined
+  readonly requestID: string
+  readonly decision: "allow-once" | "deny"
+}
+
+export type ExperimentalExternalSessionSendApprovalReplyOutput = { applied: boolean }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

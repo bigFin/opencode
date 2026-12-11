@@ -37,6 +37,7 @@ const optIn = [
   "external_session_restore",
   "external_session_first_send",
   "external_session_multi_turn",
+  "external_session_approvals",
   "external_session_list",
   "codex_acp_restore",
   "codex_acp_first_send",

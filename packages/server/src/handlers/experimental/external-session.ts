@@ -27,10 +27,11 @@ import {
 } from "@opencode/protocol/groups/experimental/external-session"
 import type { Workspace } from "@opencode/schema/workspace"
 import { ByteSize, Effect, Option, Schema } from "effect"
-import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpServerRequest } from "effect/http"
 import path from "node:path"
 import { CorsConfig } from "../../cors"
 import { locationErrors } from "../../location"
+import { noStore } from "../../middleware/external-send"
 
 type Query = { readonly directory: string; readonly workspaceID?: Workspace.ID }
 
@@ -163,9 +164,6 @@ export const makeExternalSession = Effect.gen(function* () {
     return yield* flags.enabled("external_session_list")
   })
 
-  const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "no-store")),
-  )
   const send = <A, E, R>(
     query: Query,
     request: HttpServerRequest.HttpServerRequest,
@@ -232,12 +230,13 @@ export const makeExternalSession = Effect.gen(function* () {
         query,
         request,
         firstSend.sendReview(payload).pipe(
-          Effect.map(({ reviewID, attemptID, turn, expiresAt, policy }) => ({
+          Effect.map(({ reviewID, attemptID, turn, expiresAt, policy, approvalToken }) => ({
             reviewID,
             attemptID,
             turn,
             expiresAt,
             policy,
+            ...(approvalToken !== undefined && { approvalToken }),
           })),
           Effect.mapError(sendError),
         ),
@@ -252,6 +251,16 @@ export const makeExternalSession = Effect.gen(function* () {
       payload: Parameters<typeof firstSend.sendStatus>[0],
       request: HttpServerRequest.HttpServerRequest,
     ) => send(query, request, firstSend.sendStatus(payload).pipe(Effect.mapError(sendError))),
+    sendApprovalPending: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendApprovalPending>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.sendApprovalPending(payload)),
+    sendApprovalReply: (
+      query: Query,
+      payload: Parameters<typeof firstSend.sendApprovalReply>[0],
+      request: HttpServerRequest.HttpServerRequest,
+    ) => send(query, request, firstSend.sendApprovalReply(payload)),
     catalog: (query: Query, request: HttpServerRequest.HttpServerRequest) =>
       scoped(
         query,

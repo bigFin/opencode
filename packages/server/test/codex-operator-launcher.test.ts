@@ -1,8 +1,10 @@
 import { expect } from "bun:test"
+import { OpenCode } from "@opencode/client"
+import { Database } from "@opencode/core/database/database"
 import { chmod, mkdir, rename, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { codexBackend } from "@opencode/core/session/acp/codex"
-import { Effect } from "effect"
+import { Context, Effect, Fiber } from "effect"
 import { withEnv } from "../../core/test/fixture/env"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -16,6 +18,7 @@ const flags = {
   external_session_list: true,
   codex_acp_restore: true,
   external_session_first_send: true,
+  external_session_approvals: true,
   codex_acp_first_send: true,
   antigravity: false,
 }
@@ -99,11 +102,20 @@ const fixture = Effect.gen(function* () {
     OPENCODE_CODEX_BINARY_PATH: binary,
     OPENCODE_CODEX_PROFILE_PATH: profile,
     OPENCODE_CODEX_WRITER_LAUNCHER_PATH: writer,
+    OPENCODE_CODEX_WRITER_POLICY: undefined,
+    OPENCODE_CODEX_INTERACTIVE_APPROVALS: undefined,
     OPENCODE_CODEX_ACP_PATH: undefined,
     OPENCODE_CODEX_TEST_CANARY: canary,
     OPENCODE_FLAGS: undefined,
   }
-  return { env, project, profile, config, setConfig, binary, listing, restore, writer }
+  const connectClient = () =>
+    OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: Object.assign((url: URL | RequestInfo, init?: RequestInit) => host.fetch(String(url), init), {
+        preconnect() {},
+      }),
+    }).experimental.externalSession
+  return { env, project, profile, config, setConfig, binary, listing, restore, writer, root, connectClient, host }
 })
 
 test("qualifies listing and exact open independently, and launches scoped verification with only explicit argv", () =>
@@ -340,5 +352,203 @@ test("offers only the operator writer policy, refuses stale reviews, and never r
           { role: "writer", result: { outcome: { outcome: "cancelled" } } },
         ])
       }),
+    )
+  }))
+
+test("operator policy modes, explicit flag and ceiling, revisions, and both directions of filesystem overlap", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    yield* withEnv(f.env, () =>
+      Effect.gen(function* () {
+        const p = yield* f.project("policy-matrix")
+        const externalSessionID = "owned:matrix"
+        const opened = yield* p.open(externalSessionID)
+        expect(opened).toMatchObject({ status: 200, body: { data: { externalSessionID } } })
+        const target = { adapterID, externalSessionID, sessionID: opened.body.data.sessionID }
+        const capability = p.call("/send-capability", target)
+        const readOnly = (yield* capability).body
+        expect(readOnly.policy.id).toBe("codex-read-only-v1")
+        expect(readOnly.interactiveApprovals).toBeUndefined() // The project opted in, the operator didn't.
+        const revisions = new Set<string>([readOnly.policy.revision])
+        for (const [writer, env, id, interactive] of [
+          ["read-only", "0", "codex-read-only-v1", false],
+          ["read-only", "false", "codex-read-only-v1", false],
+          ["read-only", "1", "codex-read-only-approvals-v1", true],
+          ["workspace-write", "false", "codex-workspace-write-v1", false],
+          ["workspace-write", "true", "codex-workspace-write-approvals-v1", true],
+        ] as const) {
+          const current = (yield* withEnv(
+            { OPENCODE_CODEX_WRITER_POLICY: writer, OPENCODE_CODEX_INTERACTIVE_APPROVALS: env },
+            () => capability,
+          )).body
+          expect(current.policy.id).toBe(id)
+          expect(current.interactiveApprovals).toBe(interactive ? true : undefined)
+          revisions.add(current.policy.revision)
+        }
+        expect(revisions.size).toBe(4)
+        for (const value of ["", "agent", "read-only "]) {
+          expect(yield* withEnv({ OPENCODE_CODEX_WRITER_POLICY: value }, () => capability)).toEqual({
+            status: 200,
+            body: { canSend: false },
+          })
+          expect(yield* withEnv({ OPENCODE_CODEX_INTERACTIVE_APPROVALS: value }, () => capability)).toEqual({
+            status: 200,
+            body: { canSend: false },
+          })
+        }
+        const withoutFlag = yield* f.project("no-approval-flag", "external_session_approvals")
+        const other = yield* withoutFlag.open(externalSessionID)
+        expect(
+          (yield* withEnv({ OPENCODE_CODEX_INTERACTIVE_APPROVALS: "1" }, () =>
+            withoutFlag.call("/send-capability", { ...target, sessionID: other.body.data.sessionID }),
+          )).body,
+        ).not.toHaveProperty("interactiveApprovals")
+
+        const alias = path.join(f.root, "project-link")
+        const inside = path.join(f.profile, "workspace")
+        const nestedWriter = path.join(p.directory, "writer")
+        yield* Effect.promise(async () => {
+          await mkdir(inside)
+          await symlink(p.directory, alias)
+          await writeFile(nestedWriter, "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+        })
+        for (const cwd of [f.root, f.profile, inside, f.writer, alias, path.relative(process.cwd(), p.directory)])
+          expect(codexBackend.firstSendPolicy?.(cwd)).toBeUndefined()
+        for (const key of ["OPENCODE_CODEX_WRITER_LAUNCHER_PATH", "OPENCODE_CODEX_BINARY_PATH"])
+          expect(yield* withEnv({ [key]: nestedWriter }, () => capability)).toEqual({
+            status: 200,
+            body: { canSend: false },
+          })
+      }),
+    )
+  }))
+
+test("only the initiating client can answer the exact live approval; stale decisions never reopen an attempt", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    yield* withEnv(
+      { ...f.env, OPENCODE_CODEX_WRITER_POLICY: "workspace-write", OPENCODE_CODEX_INTERACTIVE_APPROVALS: "true" },
+      () =>
+        Effect.gen(function* () {
+          const p = yield* f.project("live-approvals")
+          const first = f.connectClient()
+          const second = f.connectClient()
+          yield* p.mode("workspace-write")
+          for (const decision of ["allow-once", "deny", "policy-changed"] as const) {
+            const externalSessionID = `owned:${decision}`
+            const opened = yield* p.open(externalSessionID)
+            expect(opened).toMatchObject({ status: 200, body: { data: { externalSessionID } } })
+            const target = { adapterID, externalSessionID, sessionID: opened.body.data.sessionID as string }
+            const destination = { ...target, directory: p.directory }
+            const text = "Synthetic client draft"
+            expect(yield* p.call("/first-send-capability", target)).toEqual({ status: 200, body: { canSend: false } })
+            expect(yield* p.call("/send-review", { ...target, text })).toMatchObject({
+              status: 409,
+              body: { reason: "invalid-review" },
+            })
+            const reviewed = yield* Effect.promise(() =>
+              first.sendReview({ ...destination, text, interactiveApprovals: true }),
+            )
+            expect(reviewed.approvalToken).toMatch(/^[0-9a-f]{64}$/)
+            const { attemptID, approvalToken, reviewID, turn } = reviewed
+            const policy = { id: reviewed.policy.id, revision: reviewed.policy.revision }
+            const access = { ...destination, attemptID }
+            const wrong = { ...access, approvalToken: "f".repeat(64) }
+            const valid = { ...access, approvalToken }
+            expect(yield* Effect.promise(() => first.sendApprovalPending(valid))).toEqual({ pending: null })
+            expect(
+              yield* p.call("/send-confirm", { ...target, text, reviewID, turn, attemptID, policy }),
+            ).toMatchObject({ status: 409, body: { reason: "invalid-review" } })
+            const confirm = yield* Effect.promise(() =>
+              first.sendConfirm({ ...valid, text, reviewID, turn, policy }),
+            ).pipe(Effect.forkChild())
+            const pending = yield* Effect.gen(function* () {
+              while (true) {
+                const result = yield* Effect.promise(() => first.sendApprovalPending(valid))
+                if (result.pending) return result.pending
+                yield* Effect.sleep("10 millis")
+              }
+            }).pipe(Effect.timeout("3 seconds"))
+            expect(pending).toMatchObject({
+              kind: "command",
+              command: "  printf 'synthetic command'  ",
+              cwd: p.directory,
+              reason: "Synthetic reason",
+              attemptID,
+            })
+            const reply = { requestID: pending.requestID, decision: "allow-once" as const }
+            for (const denied of [access, wrong, { ...valid, externalSessionID: "owned:wrong" }]) {
+              expect(yield* Effect.promise(() => second.sendApprovalPending(denied))).toEqual({ pending: null })
+              expect(yield* Effect.promise(() => second.sendApprovalReply({ ...denied, ...reply }))).toEqual({
+                applied: false,
+              })
+            }
+            expect(
+              yield* Effect.promise(() =>
+                first.sendApprovalReply({ ...valid, ...reply, requestID: crypto.randomUUID() }),
+              ),
+            ).toEqual({ applied: false })
+            expect(yield* Effect.promise(() => first.sendApprovalPending(valid))).toEqual({ pending })
+            if (decision === "policy-changed") {
+              yield* withEnv({ OPENCODE_CODEX_INTERACTIVE_APPROVALS: "false" }, () =>
+                Effect.gen(function* () {
+                  expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply }))).toEqual({
+                    applied: false,
+                  })
+                  expect(yield* Fiber.join(confirm)).toMatchObject({ status: "unknown", attemptID })
+                }),
+              )
+            } else {
+              expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply, decision }))).toEqual({
+                applied: true,
+              })
+              expect(yield* Fiber.join(confirm)).toMatchObject({ status: "acknowledged", attemptID })
+            }
+            expect(yield* Effect.promise(() => first.sendApprovalPending(valid))).toEqual({ pending: null })
+            expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply }))).toEqual({
+              applied: false,
+            })
+            const wire = (yield* p.wire)
+              .filter((entry) => entry.result)
+              .slice(-3)
+              .map((entry) => entry.result.outcome)
+            expect(wire.slice(0, 2)).toEqual([{ outcome: "cancelled" }, { outcome: "cancelled" }])
+            expect(wire[2]).toEqual(
+              decision === "policy-changed"
+                ? { outcome: "cancelled" }
+                : {
+                    outcome: "selected",
+                    optionId: decision === "deny" ? "fixture-deny" : "fixture-allow",
+                  },
+            )
+            const db = Context.get(f.host.context, Database.Service).db
+            const rows = yield* db.$client.unsafe<{ value: string }>(
+              "SELECT value FROM kv WHERE key LIKE 'acp-first-send-target/v1/%'",
+            )
+            const persisted = JSON.stringify(rows)
+            for (const secret of [approvalToken!, text, pending.command, pending.reason!, pending.cwd])
+              expect(persisted).not.toContain(secret)
+            expect(yield* Effect.promise(() => first.sendStatus(destination))).toMatchObject({
+              status: decision === "policy-changed" ? "unknown" : "acknowledged",
+              attemptID,
+            })
+          }
+          expect((yield* p.wire).filter((entry) => entry.role === "writer" && entry.args)).toEqual(
+            Array.from({ length: 3 }, () => ({
+              role: "writer",
+              shellCanary: "unset",
+              canary: null,
+              args: [
+                "--codex-binary",
+                f.binary,
+                "--profile",
+                f.profile,
+                "--policy",
+                "workspace-write",
+                "--interactive-approvals",
+              ],
+            })),
+          )
+        }),
     )
   }))

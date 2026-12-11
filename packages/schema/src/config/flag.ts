@@ -14,6 +14,8 @@ export const registry = {
   external_session_first_send: "Expose the confirmed external ACP first-send API for code-approved adapters only.",
   external_session_multi_turn:
     "Allow additional explicitly reviewed messages in the same external ACP wrapper. Requires external_session_first_send; opt in explicitly.",
+  external_session_approvals:
+    "Offer live command approvals to the initiating client only when the server operator also opts in.",
   external_session_list:
     "Offer read-only external ACP session listing for code-approved adapters. Requires external_session_restore.",
   codex_acp_restore:
@@ -61,6 +63,7 @@ export const optInOnly: ReadonlySet<Key> = new Set([
   "external_session_restore",
   "external_session_first_send",
   "external_session_multi_turn",
+  "external_session_approvals",
   "external_session_list",
   "codex_acp_restore",
   "codex_acp_first_send",

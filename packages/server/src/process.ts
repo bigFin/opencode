@@ -22,6 +22,7 @@ import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
 import { machinesEnabled } from "./handlers/machine"
 import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
+import { isExternalSendPath, noStore } from "./middleware/external-send"
 import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
 import { RequestSite } from "./request-site"
 import { createRoutes } from "./routes"
@@ -220,6 +221,8 @@ function dispatch(
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     const url = rawRequestURL(request.url)
+    // Auth and startup responses can bypass the HttpApi route middleware.
+    if (url && isExternalSendPath(url.pathname)) yield* noStore
     const state = yield* status.current
     const app = yield* Ref.get(application)
     const machines = yield* Ref.get(machinesFlag)

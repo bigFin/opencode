@@ -17286,7 +17286,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ExternalSession.FirstSendDraft"
+                "$ref": "#/components/schemas/ExternalSession.SendDraft"
               }
             }
           },
@@ -17517,6 +17517,257 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ExternalSession.FirstSendDestination"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/external-session/send-approval-pending": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendApprovalPending",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pending": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/ExternalSession.PendingApproval"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["pending"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Returns the live command only to the initiating client with the approval token for this attempt.",
+        "summary": "Read a live external command approval",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.SendApprovalAccess"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/external-session/send-approval-reply": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.externalSession.sendApprovalReply",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "Required absolute path of the current local project directory."
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Workspace.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Reserved for explicit workspace placement. Workspace restore is unavailable on this surface."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "applied": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["applied"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError | ExternalRestoreUnavailableError | ExternalFirstSendUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalRestoreUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExternalFirstSendUnavailableErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ExternalFirstSendRejectedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalFirstSendRejectedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Selects Allow once or Deny for the exact live request. A stale or unauthorized reply does not consume it.",
+        "summary": "Reply to a live external command approval",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalSession.SendApprovalReply"
               }
             }
           },
@@ -21734,6 +21985,9 @@
               "external_session_multi_turn": {
                 "type": "boolean"
               },
+              "external_session_approvals": {
+                "type": "boolean"
+              },
               "external_session_list": {
                 "type": "boolean"
               },
@@ -23268,6 +23522,41 @@
         "required": ["adapterID", "externalSessionID"],
         "additionalProperties": false
       },
+      "ExternalSession.PendingApproval": {
+        "type": "object",
+        "properties": {
+          "requestID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "attemptID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["command"]
+          },
+          "command": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["requestID", "attemptID", "kind", "command", "cwd", "expiresAt"],
+        "additionalProperties": false
+      },
       "ExternalSession.PolicyIdentity": {
         "type": "object",
         "properties": {
@@ -23297,6 +23586,71 @@
           }
         },
         "required": ["directory", "workspaceID", "projectID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.SendApprovalAccess": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "externalSessionID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4096
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "attemptID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "approvalToken": {
+            "type": "string"
+          }
+        },
+        "required": ["adapterID", "externalSessionID", "sessionID", "attemptID"],
+        "additionalProperties": false
+      },
+      "ExternalSession.SendApprovalReply": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "externalSessionID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4096
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "attemptID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "approvalToken": {
+            "type": "string"
+          },
+          "requestID": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "format": "uuid"
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["allow-once", "deny"]
+          }
+        },
+        "required": ["adapterID", "externalSessionID", "sessionID", "attemptID", "requestID", "decision"],
         "additionalProperties": false
       },
       "ExternalSession.SendCapability": {
@@ -23329,6 +23683,10 @@
               },
               "policy": {
                 "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
+              },
+              "interactiveApprovals": {
+                "type": "boolean",
+                "enum": [true]
               }
             },
             "required": ["canSend", "nextTurn", "multiTurn", "policy"],
@@ -23373,6 +23731,9 @@
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
             "format": "uuid"
+          },
+          "approvalToken": {
+            "type": "string"
           }
         },
         "required": ["adapterID", "externalSessionID", "sessionID", "text", "reviewID", "policy", "turn", "attemptID"],
@@ -23439,6 +23800,34 @@
           }
         ]
       },
+      "ExternalSession.SendDraft": {
+        "type": "object",
+        "properties": {
+          "adapterID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 256
+          },
+          "externalSessionID": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4096
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "interactiveApprovals": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["adapterID", "externalSessionID", "sessionID", "text"],
+        "additionalProperties": false
+      },
       "ExternalSession.SendReview": {
         "type": "object",
         "properties": {
@@ -23464,6 +23853,9 @@
           },
           "policy": {
             "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
+          },
+          "approvalToken": {
+            "type": "string"
           }
         },
         "required": ["reviewID", "attemptID", "turn", "expiresAt", "policy"],

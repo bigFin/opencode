@@ -82,9 +82,34 @@ function executableHash(executable: { path: string; stat: Stats }, cachedOnly?: 
 }
 
 const id = Provider.ID.make("codex-acp")
-const policyID = "codex-read-only-v1"
-const disclosure =
-  "Codex runs tools under this server’s Codex policy (read-only sandbox, on-request approval with user reviewer, goals disabled). Some tools can run without asking here. If Codex requests approval, OpenCode cancels it."
+const disclosures = {
+  "codex-read-only-v1":
+    "Codex runs tools under this server’s Codex policy (read-only sandbox, on-request approval with user reviewer, goals disabled). Some tools can run without asking here. If Codex requests approval, OpenCode cancels it.",
+  "codex-read-only-approvals-v1":
+    "Codex runs tools under this server’s Codex policy (read-only sandbox, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Some read-only tools run without asking. Qualified command escalations ask Allow once or Deny; unqualified approvals are refused, and Deny does not undo prior work.",
+  "codex-workspace-write-v1":
+    "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits and permitted tools can run without asking here. If Codex requests approval, OpenCode cancels it.",
+  "codex-workspace-write-approvals-v1":
+    "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits run without asking; qualified command escalations ask Allow once or Deny (unqualified approvals are refused, and Deny does not undo prior work).",
+} as const
+
+export function codexOperatorApprovals() {
+  switch (process.env.OPENCODE_CODEX_INTERACTIVE_APPROVALS) {
+    case undefined:
+    case "0":
+    case "false":
+      return false
+    case "1":
+    case "true":
+      return true
+  }
+}
+
+function contains(parent: string, child: string) {
+  const relative = path.relative(parent, child)
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
 const qualifiedAdapter = (info: InitializeResponse["agentInfo"]) =>
   info?.name === "@agentclientprotocol/codex-acp" && info.version === "2.13.0"
 
@@ -132,12 +157,25 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
       await verifyReadScope(command, cwd, sessionId, signal, undefined, {})
     }
   },
-  firstSendPolicy(_cwd, options) {
+  firstSendPolicy(cwd, options) {
+    const policyName = process.env.OPENCODE_CODEX_WRITER_POLICY ?? "read-only"
+    if (policyName !== "read-only" && policyName !== "workspace-write") return
+    const ceiling = codexOperatorApprovals()
+    if (ceiling === undefined) return
+    const interactiveApprovals = ceiling && options?.interactiveApprovals === true
+    const policyID = `codex-${policyName}${interactiveApprovals ? "-approvals" : ""}-v1` as const
     const restore = scopedRestore()
     if (!restore) return
     try {
       const writer = operatorExecutable(process.env.OPENCODE_CODEX_WRITER_LAUNCHER_PATH)
       if (!writer) return
+      if (!path.isAbsolute(cwd) || realpathSync(cwd) !== cwd || !statSync(cwd).isDirectory()) return
+      if (
+        [restore.profile, writer.path, restore.binary.path].some(
+          (entry) => contains(cwd, entry) || contains(entry, cwd),
+        )
+      )
+        return
       const config = path.join(restore.profile, "codex", "config.toml")
       if (realpathSync(config) !== config) return
       const stat = statSync(config)
@@ -148,6 +186,8 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
       const revision = sha256(
         JSON.stringify([
           policyID,
+          policyName,
+          interactiveApprovals,
           writer.path,
           writerHash,
           restore.binary.path,
@@ -163,13 +203,15 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
         "--profile",
         restore.profile,
         "--policy",
-        "read-only",
+        policyName,
+        ...(interactiveApprovals ? ["--interactive-approvals"] : []),
       ] as const
       return {
-        policy: { id: policyID, disclosure, revision },
+        policy: { id: policyID, disclosure: disclosures[policyID], revision },
+        ...(interactiveApprovals && { interactiveApprovals: true as const }),
         connectExisting: (cwd, client, signal, sessionId) =>
           connectExistingCodexWriter(command, cwd, client, signal, sessionId, {}),
-        verify: (evidence) => evidence.mode === "read-only",
+        verify: (evidence) => evidence.mode === policyName,
       }
     } catch {
       return

@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import { loadExternalFirstSend } from "../src/component/external-first-send-source"
-import type { ExternalFirstSendCapability, FirstSendDestination } from "../src/component/external-first-send"
+import type {
+  ExternalFirstSendCapability,
+  FirstSendDestination,
+  LiveApproval,
+} from "../src/component/external-first-send"
 import { createAppFixture } from "./fixture/app"
 import { directory, json, type FetchHandler } from "./fixture/tui-client"
 
@@ -396,6 +400,223 @@ const openapi = async () => {
 }
 const sendOps = (app: { writes: string[] }) => app.writes.map((route) => route.slice(sendPath("").length))
 const exactTarget = { sessionID, adapterID: "fixture", externalSessionID }
+
+test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", async (decision) => {
+  const approvalToken = "7".repeat(64)
+  const requestID = crypto.randomUUID()
+  const attemptID = crypto.randomUUID()
+  const reviewID = crypto.randomUUID()
+  const confirm = Promise.withResolvers<Response>()
+  const calls: { op: string; body: Record<string, unknown> }[] = []
+  const ack = { status: "acknowledged", stopReason: "end_turn", multiTurn: false, turn: 1, attemptID }
+  const pending = {
+    kind: "command",
+    command: "printf '**plain text**'",
+    cwd: "/fixture/working-directory",
+    reason: "Synthetic reason",
+    requestID,
+    attemptID,
+    expiresAt: Date.now() + 60_000,
+  }
+  await using app = await fixture(undefined, false, projectID, async (url, request) => {
+    if (url.pathname === "/openapi.json") return json(await currentOpenApi())
+    if (!url.pathname.startsWith(turnPath(""))) return
+    const op = url.pathname.slice(turnPath("").length)
+    const body = await request.json()
+    calls.push({ op, body })
+    expect(url.searchParams.toString()).toBe(new URLSearchParams({ directory }).toString())
+    if (op === "capability")
+      return json({ canSend: true, nextTurn: 1, multiTurn: false, policy, interactiveApprovals: true })
+    if (op === "status") return json({ status: "not-started" })
+    if (op === "review")
+      return json({ reviewID, attemptID, turn: 1, policy, approvalToken, expiresAt: Date.now() + 60_000 })
+    if (op === "confirm") return confirm.promise
+    if (op === "approval-pending") return json({ pending })
+    if (op === "approval-reply") {
+      confirm.resolve(json(ack))
+      return json({ applied: true })
+    }
+  })
+  try {
+    await adopt(app)
+    await focused(app)
+    await app.mockInput.typeText("draft for a command")
+    app.mockInput.pressKey("e", { ctrl: true })
+    await visible(app, "Review external message — Turn 1")
+    send(app)
+    const frame = await visible(app, "External command approval")
+    for (const detail of [pending.command, pending.cwd, pending.reason, "Deny", "Allow once"])
+      expect(frame).toContain(detail)
+    expect(frame).not.toContain(approvalToken)
+    expect(calls.find((call) => call.op === "review")?.body).toEqual({
+      ...exactTarget,
+      text: "draft for a command",
+      interactiveApprovals: true,
+    })
+    expect(calls.find((call) => call.op === "confirm")?.body).toEqual({
+      ...exactTarget,
+      text: "draft for a command",
+      reviewID,
+      attemptID,
+      turn: 1,
+      policy: identity,
+      approvalToken,
+    })
+    expect(calls.find((call) => call.op === "approval-pending")?.body).toEqual({
+      ...exactTarget,
+      attemptID,
+      approvalToken,
+    })
+    if (decision === "close") {
+      app.mockInput.pressEscape()
+      await app.waitForFrame(
+        (text) => text.includes("Waiting for the harness") && !text.includes("External command approval"),
+      )
+      app.mockInput.pressKey("x", { ctrl: true })
+      app.mockInput.pressKey("n")
+      await visible(app, "Ask anything")
+      const count = calls.length
+      confirm.resolve(json(ack))
+      await adopt(app)
+      await visible(app, "Read first-send status")
+      expect(calls.slice(count).map((call) => call.op)).toEqual(["status"])
+      expect(calls.some((call) => call.op === "approval-reply")).toBe(false)
+    } else {
+      if (decision === "allow-once") app.mockInput.pressArrow("right")
+      app.mockInput.pressEnter()
+      await visible(app, "acknowledged Turn 1")
+      expect(calls.filter((call) => call.op === "approval-reply").map((call) => call.body)).toEqual([
+        {
+          ...exactTarget,
+          attemptID,
+          approvalToken,
+          requestID,
+          decision,
+        },
+      ])
+    }
+  } finally {
+    confirm.resolve(json(ack))
+  }
+})
+
+test("locks an interactive offer when either approval endpoint is absent", async () => {
+  const document = await currentOpenApi()
+  delete document.paths[turnPath("approval-reply")]
+  await using app = await fixture(undefined, false, projectID, async (url) => {
+    if (url.pathname === "/openapi.json") return json(document)
+    if (url.pathname === turnPath("capability"))
+      return json({ canSend: true, nextTurn: 1, multiTurn: false, policy, interactiveApprovals: true })
+    if (url.pathname === turnPath("status")) return json({ status: "not-started" })
+  })
+  await adopt(app)
+  await app.waitFor(() => app.writes.includes(turnPath("status")))
+  expect(await visible(app, "Sending from this view is unavailable")).not.toContain("Review draft")
+  expect(app.writes).toEqual([turnPath("capability"), turnPath("status")])
+})
+
+test("source ignores unsafe and cross-attempt details, then drops approval access independently of confirm", async () => {
+  const controller = new AbortController()
+  const view = new AbortController()
+  const active = Promise.withResolvers<LiveApproval>()
+  const pendingPoll = Promise.withResolvers<void>()
+  const settled = Promise.withResolvers<Response>()
+  const attemptID = crypto.randomUUID()
+  const requestID = crypto.randomUUID()
+  const approvalToken = "4".repeat(64)
+  let confirmSignal: AbortSignal | null | undefined
+  let lastPollSignal: AbortSignal | null | undefined
+  let current = true
+  let polls = 0
+  let replies = 0
+  const destination = { ...exactTarget, directory, projectID, server: "http://fixture.invalid" }
+  const pending = {
+    kind: "command",
+    command: "printf safe",
+    cwd: directory,
+    reason: "OK",
+    attemptID,
+    requestID,
+    expiresAt: Date.now() + 10_000,
+  }
+  const variants = [
+    { ...pending, command: "a\u202eb" },
+    { ...pending, cwd: "relative" },
+    { ...pending, reason: "é".repeat(257) },
+    { ...pending, attemptID: crypto.randomUUID() },
+    pending,
+  ]
+  const fetch = Object.assign(
+    async (...[input, init]: Parameters<typeof globalThis.fetch>) => {
+      const request = new Request(input, init)
+      const op = new URL(request.url).pathname.slice(turnPath("").length)
+      if (op === "capability")
+        return json({ canSend: true, policy, nextTurn: 1, multiTurn: false, interactiveApprovals: true })
+      if (op === "review")
+        return json({
+          policy,
+          reviewID: crypto.randomUUID(),
+          attemptID,
+          turn: 1,
+          expiresAt: Date.now() + 10_000,
+          approvalToken,
+        })
+      if (op === "confirm") {
+        confirmSignal = init?.signal
+        return settled.promise
+      }
+      if (op === "approval-pending") {
+        lastPollSignal = init?.signal
+        const count = polls++
+        if (count < variants.length) return json({ pending: variants[count] })
+        pendingPoll.resolve()
+        return new Promise<Response>((resolve) =>
+          request.signal.addEventListener("abort", () => resolve(json({ pending })), { once: true }),
+        )
+      }
+      replies++
+      return json({ applied: true })
+    },
+    { preconnect() {} },
+  )
+  const source = await loadExternalFirstSend({
+    destination,
+    signal: controller.signal,
+    current: () => current,
+    sendSupported: true,
+    approvalsSupported: true,
+    fetch,
+  })
+  const reviewed = await source?.review({ ...destination, text: "fixture" }, view.signal)
+  if (reviewed?.status !== "ready" || !source) throw new Error("Missing fixture review")
+  expect(JSON.stringify(reviewed)).not.toContain(approvalToken)
+  const shown: string[] = []
+  const result = source.confirm(reviewed.review, {
+    signal: view.signal,
+    show(request) {
+      if (!request) return
+      shown.push(request.command)
+      active.resolve(request)
+    },
+  })
+  try {
+    const request = await active.promise
+    await pendingPoll.promise
+    expect(shown).toEqual([pending.command])
+    current = false
+    controller.abort()
+    expect(lastPollSignal?.aborted).toBe(true)
+    expect(confirmSignal?.aborted ?? false).toBe(false)
+    await request.reply("allow-once")
+    expect(replies).toBe(0)
+    expect(polls).toBe(variants.length + 1)
+    settled.resolve(json({ status: "acknowledged", stopReason: "end_turn", attemptID, turn: 1, multiTurn: false }))
+    await expect(result).rejects.toThrow("unavailable") // Don't render a reply from a departed server.
+  } finally {
+    controller.abort()
+    settled.resolve(json({ status: "unknown", attemptID, turn: 1 }))
+  }
+})
 
 test("v2 shows an unsaved plain-text reply and recovers a dropped later confirm only by exact attempt and turn", async () => {
   const operations: string[] = []

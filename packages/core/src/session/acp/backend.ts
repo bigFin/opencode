@@ -46,10 +46,11 @@ export interface ExistingDescriptor {
   // With cachedOnly, an executable digest cache miss must fail qualification.
   readonly firstSendPolicy?: (
     cwd: string,
-    options?: { readonly cachedOnly?: true },
+    options?: { readonly cachedOnly?: true; readonly interactiveApprovals?: boolean },
   ) =>
     | {
         readonly policy: typeof HarnessPolicy.Type
+        readonly interactiveApprovals?: true
         // Capture the qualified launcher/config for this revision. Use only
         // the exact resume-only transport; the ordinary opener is not reused.
         readonly connectExisting: ConnectExisting

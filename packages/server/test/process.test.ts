@@ -136,6 +136,25 @@ it.live("authenticates API requests behind the frontend transform while allowing
       }),
     )
 
+    for (const [headers, status] of [
+      [{}, 401],
+      [{ "sec-fetch-site": "cross-site", origin: "https://untrusted.example.com" }, 403],
+    ] as const) {
+      const response = yield* Effect.promise(() =>
+        fetch(
+          new URL("/api/experimental/external-session/send-approval-reply", HttpServer.formatAddress(server.address)),
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", ...headers },
+            body: "{}",
+          },
+        ),
+      )
+      expect(response.status).toBe(status)
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      yield* Effect.promise(() => response.arrayBuffer())
+    }
+
     yield* Effect.forEach(["/", "/workspace/example", "/_assets/app.js", "/icons/icon.svg", "/sw.js"], (pathname) =>
       Effect.gen(function* () {
         yield* Effect.forEach(["GET", "HEAD"], (method) =>

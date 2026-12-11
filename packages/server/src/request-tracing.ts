@@ -12,4 +12,11 @@ export const REDACTED_URL_PARAMS = [
   ...UrlParams.CurrentRedactedNames.defaultValue(),
   AUTH_TOKEN_QUERY,
   MACHINE_FILE_TICKET_QUERY,
+  // External send accepts these only in a body. Redact accidental URL use too.
+  "approvalToken",
+  "reviewID",
+  "text",
+  "command",
+  "cwd",
+  "reason",
 ]

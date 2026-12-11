@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm"
-import { Clock, Data, Effect, Option, Schema } from "effect"
+import { Clock, Data, Effect, Exit, Option, Schema } from "effect"
 import { HarnessPolicy, type HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
-import { createHash, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { Database } from "../../database/database.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
@@ -11,16 +11,19 @@ import { LocationServiceMap } from "../../location-service-map.js"
 import type { SessionSchema } from "../schema.js"
 import { SessionTable } from "../sql.js"
 import { AcpBackend } from "./backend.js"
+import { codexOperatorApprovals } from "./codex.js"
 import { openExistingPeer, promptExistingOnce, SETUP_MS } from "./peer.js"
-import { resumePolicy } from "./policy-evidence.js"
+import { resumePolicy, type PolicyEvidence } from "./policy-evidence.js"
 import { exactTargetKey, firstSendReceiptKey } from "./receipt.js"
 import { replyCapture } from "./reply-capture.js"
 import { RestoreRejection } from "./restore-rejection.js"
+import { approvalDigest, cancelled, matchesApprovalToken, sendApproval, type Decision } from "./send-approval.js"
 
 const REVIEW_MS = 120_000
 const RESERVATION_MS = SETUP_MS + 15_000
 const MAX_REVIEWS = 128
 const MAX_DRAFT_BYTES = 32 * 1024
+const PROMPT_MS = 120_000
 
 const StopReason = Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"])
 const decodeStopReason = Schema.decodeUnknownOption(StopReason)
@@ -69,6 +72,7 @@ type Destination = {
 }
 
 type Draft = Destination & { readonly text: string }
+type SendDraft = Draft & { readonly interactiveApprovals?: true }
 
 type Review = Draft & {
   readonly reviewID: string
@@ -78,8 +82,13 @@ type Review = Draft & {
 }
 
 type Confirmation = Draft & { readonly reviewID: string; readonly policy: typeof HarnessPolicyIdentity.Type }
-type TurnConfirmation = Confirmation & { readonly attemptID: string; readonly turn: number }
+type TurnConfirmation = Confirmation & {
+  readonly attemptID: string
+  readonly turn: number
+  readonly approvalToken?: string
+}
 type TurnReview = Review & { readonly attemptID: string; readonly turn: number }
+type ApprovalAccess = Destination & { readonly attemptID: string; readonly approvalToken?: string }
 type StopReason = typeof StopReason.Type
 type Prior = typeof Prior.Type
 
@@ -235,18 +244,21 @@ function priorAcknowledgement(state: State | undefined): Prior | undefined {
 }
 
 const multiTurnEnabled = Effect.flatMap(Flag.Service, (flags) => flags.enabled("external_session_multi_turn"))
+const approvalsEnabled = Flag.enabled("external_session_approvals")
 
 const decodePolicy = Schema.decodeUnknownOption(HarnessPolicy)
 const sameIdentity = (left: typeof HarnessPolicyIdentity.Type, right: typeof HarnessPolicyIdentity.Type) =>
   left.id === right.id && left.revision === right.revision
 
-function qualification(backend: AcpBackend.ExistingDescriptor, directory: string, cachedOnly?: true) {
+function qualification(backend: AcpBackend.ExistingDescriptor, directory: string, flag: boolean, cachedOnly?: true) {
   try {
-    const current = backend.firstSendPolicy?.(directory, { cachedOnly })
+    const interactiveApprovals = flag && codexOperatorApprovals() === true
+    const current = backend.firstSendPolicy?.(directory, { cachedOnly, interactiveApprovals })
     if (!current || typeof current.verify !== "function" || typeof current.connectExisting !== "function") return
+    if (current.interactiveApprovals && !interactiveApprovals) return
     const policy = decodePolicy(current.policy, { onExcessProperty: "error" })
     if (Option.isNone(policy)) return
-    return { verify: current.verify, connectExisting: current.connectExisting, policy: Object.freeze(policy.value) }
+    return { ...current, policy: Object.freeze(policy.value) }
   } catch {
     return
   }
@@ -289,6 +301,16 @@ export const makeFirstSend = Effect.gen(function* () {
       projectID: Effect.Success<typeof local>["projectID"]
       target: string
       previous: string | null
+      approvalDigest?: Buffer
+    }
+  >()
+  const approvals = new Map<
+    string,
+    {
+      destination: Destination & { readonly directory: string }
+      projectID: Effect.Success<typeof local>["projectID"]
+      digest: Buffer
+      broker: ReturnType<typeof sendApproval>
     }
   >()
 
@@ -349,6 +371,26 @@ export const makeFirstSend = Effect.gen(function* () {
     return { ...binding, backend }
   })
 
+  const authorizedApproval = Effect.fnUntraced(function* (input: ApprovalAccess) {
+    const entry = approvals.get(input.attemptID)
+    if (
+      !entry ||
+      input.sessionID !== entry.destination.sessionID ||
+      input.adapterID !== entry.destination.adapterID ||
+      input.externalSessionID !== entry.destination.externalSessionID ||
+      !matchesApprovalToken(input.approvalToken, entry.digest)
+    )
+      return
+    const binding = yield* selected(input).pipe(Effect.option)
+    if (
+      Option.isSome(binding) &&
+      binding.value.scope.directory === entry.destination.directory &&
+      binding.value.scope.projectID === entry.projectID &&
+      approvals.get(input.attemptID) === entry
+    )
+      return entry.broker
+  })
+
   // Only the transition that grants dispatch requires the original wrapper to
   // still be bound. Release and acknowledgement settle the target's own CAS
   // slot even if the wrapper was deleted while the peer was open.
@@ -369,7 +411,7 @@ export const makeFirstSend = Effect.gen(function* () {
     return status(binding.state, yield* Clock.currentTimeMillis, destination.sessionID)
   })
 
-  const reviewDraft = Effect.fnUntraced(function* (input: Draft, turnAPI: boolean) {
+  const reviewDraft = Effect.fnUntraced(function* (input: SendDraft, turnAPI: boolean) {
     if (
       input.text.length > MAX_DRAFT_BYTES ||
       !input.text.trim() ||
@@ -378,8 +420,10 @@ export const makeFirstSend = Effect.gen(function* () {
     )
       return yield* new FirstSendError({ reason: "invalid-draft" })
     const binding = yield* selected(input)
-    const current = qualification(binding.backend, binding.scope.directory)
+    const current = qualification(binding.backend, binding.scope.directory, yield* approvalsEnabled)
     if (!current) return yield* new FirstSendError({ reason: "unavailable" })
+    if (current.interactiveApprovals !== input.interactiveApprovals || (current.interactiveApprovals && !turnAPI))
+      return yield* new FirstSendError({ reason: "invalid-review" })
     const now = yield* Clock.currentTimeMillis
     const turn = turnAPI
       ? nextTurn(binding.state, now, input.sessionID, yield* multiTurnEnabled)
@@ -401,19 +445,21 @@ export const makeFirstSend = Effect.gen(function* () {
       text: input.text,
       policy: current.policy,
     })
+    const token = current.interactiveApprovals ? randomBytes(32).toString("hex") : undefined
     reviews.set(review.reviewID, {
       review,
       turnAPI,
       projectID: binding.scope.projectID,
       target: binding.target,
       previous: binding.raw,
+      ...(token !== undefined && { approvalDigest: approvalDigest(token) }),
     })
-    return review
+    return Object.freeze({ ...review, ...(token !== undefined && { approvalToken: token }) })
   })
 
   const confirmDraft = Effect.fnUntraced(function* (
     input: Confirmation,
-    attempt?: Pick<TurnConfirmation, "attemptID" | "turn">,
+    attempt?: Pick<TurnConfirmation, "attemptID" | "turn" | "approvalToken">,
   ) {
     // A nested transaction could return from the attempt write and then roll
     // it back after dispatch. Never borrow or bypass a caller's transaction.
@@ -431,6 +477,9 @@ export const makeFirstSend = Effect.gen(function* () {
     if (
       turnAPI !== saved.turnAPI ||
       (attempt && (attempt.attemptID !== draft.attemptID || attempt.turn !== draft.turn)) ||
+      (saved.approvalDigest
+        ? !matchesApprovalToken(attempt?.approvalToken, saved.approvalDigest)
+        : attempt?.approvalToken !== undefined) ||
       draft.sessionID !== input.sessionID ||
       draft.adapterID !== input.adapterID ||
       draft.externalSessionID !== input.externalSessionID ||
@@ -443,20 +492,23 @@ export const makeFirstSend = Effect.gen(function* () {
     )
       return yield* new FirstSendError({ reason: "invalid-review" })
     const binding = yield* selected(draft)
+    const flags = yield* Flag.Service
+    const approvalFlag = flags.enabled("external_session_approvals")
     const checkTurnFlag = Effect.gen(function* () {
       if (draft.turn > 1 && !(yield* multiTurnEnabled)) return yield* new FirstSendError({ reason: "unavailable" })
     })
     yield* checkTurnFlag
-    const reviewedPolicy = (cachedOnly?: true) => {
-      const current = qualification(binding.backend, draft.directory, cachedOnly)
+    const reviewedPolicy = (enabled: boolean, cachedOnly?: true) => {
+      const current = qualification(binding.backend, draft.directory, enabled, cachedOnly)
       if (
         current &&
+        (current.interactiveApprovals === true) === (saved.approvalDigest !== undefined) &&
         sameIdentity(current.policy, draft.policy) &&
         current.policy.disclosure === draft.policy.disclosure
       )
         return current
     }
-    if (!reviewedPolicy()) return yield* new FirstSendError({ reason: "policy-changed" })
+    if (!reviewedPolicy(yield* approvalFlag)) return yield* new FirstSendError({ reason: "policy-changed" })
     const started = yield* Clock.currentTimeMillis
     if (
       started >= draft.expiresAt ||
@@ -468,7 +520,8 @@ export const makeFirstSend = Effect.gen(function* () {
     )
       return yield* new FirstSendError({ reason: "slot-unavailable" })
 
-    const owner = draft.reviewID
+    // Reservation ownership is durable; the bearer review ID is not.
+    const owner = randomUUID()
     const wrapperID = draft.sessionID
     const { turn, attemptID } = draft
     // A current v1 client may take a released Turn 1 slot, but must not
@@ -515,9 +568,35 @@ export const makeFirstSend = Effect.gen(function* () {
         )
         return yield* Effect.scoped(
           Effect.gen(function* () {
-            const launch = reviewedPolicy()
+            const launch = reviewedPolicy(yield* approvalFlag)
             if (!launch) return yield* new FirstSendError({ reason: "policy-changed" })
             const capture = turnAPI ? replyCapture(draft.externalSessionID) : undefined
+            let deadline = 0
+            let evidence: () => PolicyEvidence | undefined = () => undefined
+            const checkPolicy = (cachedOnly?: true) => {
+              // Production Flag.enabled reads the latest loaded config synchronously.
+              // Never use an older snapshot at the frame writer or when choosing an option.
+              const enabled = Effect.runSyncExit(approvalFlag)
+              if (!Exit.isSuccess(enabled) || !reviewedPolicy(enabled.value, cachedOnly))
+                return "policy-changed" as const
+              try {
+                const live = evidence()
+                if (live && launch.verify(live) === true) return
+              } catch {
+                // A broken verifier is not positive evidence.
+              }
+              return "policy-unverified" as const
+            }
+            const digest = saved.approvalDigest
+            const broker =
+              digest &&
+              sendApproval({
+                sessionID: draft.externalSessionID,
+                attemptID,
+                deadline: () => deadline,
+                policyCurrent: () => checkPolicy(true) === undefined,
+                onClose: () => approvals.delete(attemptID),
+              })
             const peer = yield* Effect.acquireRelease(
               Effect.tryPromise({
                 try: (signal) =>
@@ -525,7 +604,7 @@ export const makeFirstSend = Effect.gen(function* () {
                     { id: binding.backend.id, connectExisting: launch.connectExisting },
                     { backendID: draft.adapterID, cwd: draft.directory, sessionId: draft.externalSessionID },
                     {
-                      requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+                      requestPermission: broker?.requestPermission ?? (async () => cancelled()),
                       sessionUpdate: capture?.update ?? (() => {}),
                     },
                     undefined,
@@ -538,20 +617,15 @@ export const makeFirstSend = Effect.gen(function* () {
               }),
               (peer) => Effect.promise(() => peer.close().catch(() => {})),
             )
+            if (broker) {
+              void peer.closed.then(broker.close, broker.close)
+              yield* Effect.addFinalizer(() => Effect.sync(broker.close))
+            }
             if ((yield* approved(draft.adapterID)) !== binding.backend)
               return yield* new FirstSendError({ reason: "unavailable" })
             yield* checkTurnFlag
             const guard = resumePolicy.get(peer)
-            const checkPolicy = (cachedOnly?: true) => {
-              if (!reviewedPolicy(cachedOnly)) return "policy-changed" as const
-              const evidence = guard?.evidence()
-              try {
-                if (evidence && launch.verify(evidence) === true) return
-              } catch {
-                // A broken verifier is not positive evidence.
-              }
-              return "policy-unverified" as const
-            }
+            if (guard) evidence = guard.evidence
             const refusal = checkPolicy()
             if (refusal) return yield* new FirstSendError({ reason: refusal })
             // Check before the durable mark and again at the SDK frame
@@ -573,21 +647,40 @@ export const makeFirstSend = Effect.gen(function* () {
 
             // After this commit, any failure (even before bytes hit the wire)
             // is uncertain. Never release or retry this slot.
+            const settle = () => {
+              capture?.settle()
+              broker?.close()
+            }
             const response = yield* Effect.tryPromise(async () => {
+              deadline = Date.now() + PROMPT_MS
               try {
-                return await promptExistingOnce(peer, [{ type: "text", text: draft.text }], capture?.written)
+                return await promptExistingOnce(peer, [{ type: "text", text: draft.text }], () => {
+                  capture?.written()
+                  if (broker && digest && broker.written())
+                    approvals.set(attemptID, {
+                      destination: {
+                        directory: draft.directory,
+                        sessionID: draft.sessionID,
+                        adapterID: draft.adapterID,
+                        externalSessionID: draft.externalSessionID,
+                      },
+                      projectID: saved.projectID,
+                      digest,
+                      broker,
+                    })
+                })
               } finally {
-                capture?.settle()
+                settle()
               }
             }).pipe(
-              Effect.timeoutOption("120 seconds"),
+              Effect.timeoutOption(PROMPT_MS),
               Effect.catch(() => Effect.succeed(Option.none())),
-              Effect.ensuring(Effect.sync(() => capture?.settle())),
+              Effect.ensuring(Effect.sync(settle)),
             )
             const result = Option.getOrUndefined(response)
             const stopReason = decodeStopReason(result?.stopReason)
             const unknown = { status: "unknown", turn, attemptID } satisfies SendConfirmation
-            if (stopReason._tag === "None") return unknown
+            if (stopReason._tag === "None" || broker?.uncertain() || (broker && checkPolicy(true))) return unknown
             const completed = yield* update(
               binding,
               JSON.stringify(attempted),
@@ -615,15 +708,18 @@ export const makeFirstSend = Effect.gen(function* () {
     capability: Effect.fnUntraced(function* (destination: Destination) {
       const binding = yield* selected(destination)
       const now = yield* Clock.currentTimeMillis
-      const current = qualification(binding.backend, binding.scope.directory)
-      return current && retryable(status(binding.state, now, destination.sessionID))
+      const current = qualification(binding.backend, binding.scope.directory, yield* approvalsEnabled)
+      return current && !current.interactiveApprovals && retryable(status(binding.state, now, destination.sessionID))
         ? { canSend: true as const, policy: current.policy }
         : { canSend: false as const }
     }),
     selectedReceipt,
     review: (input: Draft) =>
       reviewDraft(input, false).pipe(
-        Effect.map(({ attemptID: _attemptID, turn: _turn, ...review }): Review => Object.freeze(review)),
+        Effect.map(
+          ({ attemptID: _attemptID, turn: _turn, approvalToken: _approvalToken, ...review }): Review =>
+            Object.freeze(review),
+        ),
       ),
     confirm: (input: Confirmation) =>
       confirmDraft(input).pipe(
@@ -638,13 +734,27 @@ export const makeFirstSend = Effect.gen(function* () {
       const binding = yield* selected(destination)
       const multiTurn = yield* multiTurnEnabled
       const turn = nextTurn(binding.state, yield* Clock.currentTimeMillis, destination.sessionID, multiTurn)
-      const current = qualification(binding.backend, binding.scope.directory)
+      const current = qualification(binding.backend, binding.scope.directory, yield* approvalsEnabled)
       return current && turn !== undefined
-        ? { canSend: true as const, nextTurn: turn, multiTurn, policy: current.policy }
+        ? {
+            canSend: true as const,
+            nextTurn: turn,
+            multiTurn,
+            policy: current.policy,
+            ...(current.interactiveApprovals && { interactiveApprovals: current.interactiveApprovals }),
+          }
         : { canSend: false as const }
     }),
-    sendReview: (input: Draft) => reviewDraft(input, true),
+    sendReview: (input: SendDraft) => reviewDraft(input, true),
     sendConfirm: (input: TurnConfirmation) => confirmDraft(input, input),
+    sendApprovalPending: Effect.fnUntraced(function* (input: ApprovalAccess) {
+      const broker = yield* authorizedApproval(input)
+      return { pending: broker?.pending() ?? null }
+    }),
+    sendApprovalReply: Effect.fnUntraced(function* (input: ApprovalAccess & { requestID: string; decision: Decision }) {
+      const broker = yield* authorizedApproval(input)
+      return { applied: broker?.reply(input.requestID, input.decision) ?? false }
+    }),
     sendStatus: Effect.fnUntraced(function* (destination: Destination) {
       const binding = yield* selected(destination)
       return turnStatus(binding.state, yield* Clock.currentTimeMillis, destination.sessionID, yield* multiTurnEnabled)

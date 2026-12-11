@@ -7,6 +7,26 @@ const send = (frame: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...
 record({ role, shellCanary, canary: process.env.OPENCODE_CODEX_TEST_CANARY ?? null, args })
 
 const agentInfo = { name: "@agentclientprotocol/codex-acp", version: "2.13.0" }
+const interactive = args.includes("--interactive-approvals")
+const ask = (id: number, sessionId: string, rawInput?: object) =>
+  send({
+    id,
+    method: "session/request_permission",
+    params: {
+      sessionId,
+      toolCall: { toolCallId: `fixture-${id}`, title: "Fixture", status: "pending", rawInput },
+      options: [
+        { optionId: "fixture-allow", name: "Allow", kind: "allow_once" },
+        ...(interactive ? [{ optionId: "fixture-deny", name: "Deny", kind: "reject_once" }] : []),
+      ],
+    },
+  })
+const command = {
+  kind: "command",
+  command: "  printf 'synthetic command'  ",
+  cwd: process.cwd(),
+  reason: "Synthetic reason",
+}
 let pending: number | undefined
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line)
@@ -36,6 +56,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       })
     } else {
+      if (interactive) ask(40, params.sessionId, command)
       reply({
         sessionId: params.sessionId,
         configOptions: [
@@ -46,16 +67,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (role === "writer" && method === "session/prompt") {
     if (params.sessionId === "owned:lost") process.exit(0)
     pending = id
-    send({
-      id: 42,
-      method: "session/request_permission",
-      params: {
-        sessionId: params.sessionId,
-        toolCall: { toolCallId: "fixture", title: "Fixture", status: "pending" },
-        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-      },
-    })
-  } else if (role === "writer" && id === 42 && pending !== undefined && result?.outcome?.outcome === "cancelled") {
+    ask(42, params.sessionId, interactive ? command : undefined)
+    if (interactive) ask(43, params.sessionId, { ...command, command: "Must never replace the first request" })
+  } else if (role === "writer" && (id === 40 || id === 43) && result?.outcome?.outcome === "cancelled") {
+    // The setup and concurrent callbacks must never reach the broker UI.
+  } else if (
+    role === "writer" &&
+    id === 42 &&
+    pending !== undefined &&
+    (interactive || result?.outcome?.outcome === "cancelled")
+  ) {
     send({ id: pending, result: { stopReason: "end_turn" } })
     pending = undefined
   } else {

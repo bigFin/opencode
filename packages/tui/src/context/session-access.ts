@@ -25,6 +25,7 @@ type Projection = {
   restore: boolean
   firstSend?: true
   send?: true
+  approvals?: true
 }
 
 function property(value: unknown, key: string): unknown {
@@ -83,11 +84,18 @@ export function classifySessionProjection(document: unknown): Projection {
           at(paths, `${restorePath}/${segment}-${name.toLowerCase()}`, "post", "operationId") ===
           `experimental.externalSession.${operation}${name}`,
       )
+    const send = supports("send", "send")
     return {
       kind: "marked",
       restore: isRecord(at(paths, restorePath, "get")) && isRecord(at(paths, `${restorePath}/open`, "post")),
       ...(supports("first-send", "firstSend") && { firstSend: true }),
-      ...(supports("send", "send") && { send: true }),
+      ...(send && { send: true }),
+      ...(send &&
+        ["Pending", "Reply"].every(
+          (name) =>
+            at(paths, `${restorePath}/send-approval-${name.toLowerCase()}`, "post", "operationId") ===
+            `experimental.externalSession.sendApproval${name}`,
+        ) && { approvals: true }),
     }
   }
 
@@ -226,6 +234,10 @@ export function createSessionAccess(input: {
     sendSupported: () => {
       const value = projection()
       return !!value?.result.send && sameOrigin(value.server)
+    },
+    approvalsSupported: () => {
+      const value = projection()
+      return !!value?.result.approvals && sameOrigin(value.server)
     },
     retry() {
       const capability = projection()

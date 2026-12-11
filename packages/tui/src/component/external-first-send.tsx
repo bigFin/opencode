@@ -44,14 +44,28 @@ type Receipt = AttemptIdentity &
     | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
   )
 
-export type SendOffer = { policy: FirstSendPolicy; nextTurn?: number; multiTurn?: boolean }
+export type SendOffer = { policy: FirstSendPolicy; nextTurn?: number; multiTurn?: boolean; interactiveApprovals?: true }
+
+export type LiveApproval = Readonly<{
+  requestID: string
+  attemptID: string
+  command: string
+  cwd: string
+  reason?: string
+  expiresAt: number
+  reply: (decision: "allow-once" | "deny") => Promise<void>
+}>
 
 // A UI contract, not a wire contract. Only a verified, scoped capability may
 // report a definite pre-dispatch refusal. A thrown confirm is always ambiguous.
 export type ExternalFirstSendCapability = {
   receipt(destination: FirstSendDestination, signal: AbortSignal): Promise<Receipt>
   review(draft: Draft, signal: AbortSignal): Promise<{ status: "ready"; review: Review } | Receipt>
-  confirm(review: Review): Promise<Receipt>
+  confirm(
+    review: Review,
+    approvals?: { signal: AbortSignal; show: (request: LiveApproval | null) => void },
+  ): Promise<Receipt>
+  discardReview?(review: Review): void
   refresh?(destination: FirstSendDestination, signal: AbortSignal): Promise<SendOffer | undefined>
 } & (
   | { statusOnly: true; initialReceipt?: Receipt; policy?: never; nextTurn?: never; multiTurn?: never }
@@ -146,6 +160,8 @@ export function ExternalFirstSend(props: {
   }
   let activeReview: symbol | undefined
   let pendingReview: AbortController | undefined
+  let approvalView: AbortController | undefined
+  let approvalDialog: symbol | undefined
   let revision = 0
   const current = () => !lifetime.signal.aborted && props.current()
   const turnAPI = !!props.capability.refresh || props.capability.nextTurn !== undefined
@@ -161,9 +177,17 @@ export function ExternalFirstSend(props: {
   }
   onCleanup(() => {
     lifetime.abort()
+    approvalView?.abort()
+    clearApproval()
     pendingReview?.abort()
     if (activeReview && dialog.key === activeReview) dialog.clear()
   })
+
+  function clearApproval() {
+    const key = approvalDialog
+    approvalDialog = undefined
+    if (key && dialog.key === key) dialog.clear()
+  }
 
   function remember(value: Receipt) {
     const known = final(value)
@@ -287,9 +311,39 @@ export function ExternalFirstSend(props: {
       sessionID: props.destination.sessionID,
     }
     attempt.set({ status: "submitting", ...identity })
-    dialog.clear()
+    const approvals = new AbortController()
+    approvalView = approvals
     try {
-      const outcome = await props.capability.confirm(value)
+      const confirmation = props.capability.confirm(value, {
+        signal: approvals.signal,
+        show(request) {
+          clearApproval()
+          if (!request || !current() || approvals.signal.aborted || request.attemptID !== value.attemptID) return
+          const key = Symbol("external command approval")
+          approvalDialog = key
+          dialog.replace(
+            () => (
+              <CommandApproval
+                request={request}
+                reply={(decision) => {
+                  if (current() && dialog.key === key && !approvals.signal.aborted) return request.reply(decision)
+                  return Promise.resolve()
+                }}
+              />
+            ),
+            () => {
+              // Closing the view withdraws the UI only, not the ACP prompt.
+              if (approvalDialog === key) {
+                approvalDialog = undefined
+                approvals.abort()
+              }
+            },
+            { key, size: "large" },
+          )
+        },
+      })
+      if (dialog.key === key) dialog.clear()
+      const outcome = await confirmation
       if (outcome.status === "not-attempted") {
         if (current()) {
           setReceipt({ ...outcome, ...identity })
@@ -318,6 +372,11 @@ export function ExternalFirstSend(props: {
       // The confirm reply was lost or untrustworthy. Only read status; a
       // negative or failed read cannot release this local uncertainty lock.
       void read()
+    } finally {
+      if (dialog.key === key) dialog.clear()
+      clearApproval()
+      approvals.abort()
+      if (approvalView === approvals) approvalView = undefined
     }
   }
 
@@ -336,10 +395,13 @@ export function ExternalFirstSend(props: {
     setNotice(undefined)
     try {
       const result = await props.capability.review(captured, request.signal)
-      if (!current() || pendingReview !== request || !editable() || dialog.stack.length) return
+      const discard = () => {
+        if (result.status === "ready") props.capability.discardReview?.(result.review)
+      }
+      if (!current() || pendingReview !== request || !editable() || dialog.stack.length) return discard()
       if (editing !== revision) {
         setNotice("The draft changed. Take a fresh review.")
-        return
+        return discard()
       }
       if (result.status !== "ready") {
         remember(result)
@@ -356,7 +418,7 @@ export function ExternalFirstSend(props: {
         Object.entries(captured).some(([field, expected]) => value[field as keyof Draft] !== expected)
       ) {
         setNotice("The review did not match this draft, destination, and harness policy. Take a fresh review.")
-        return
+        return discard()
       }
       const frozen = Object.freeze({
         ...captured,
@@ -371,6 +433,7 @@ export function ExternalFirstSend(props: {
         () => <FirstSendReview value={frozen} harness={props.harness} onConfirm={() => void confirm(frozen, key)} />,
         () => {
           activeReview = undefined
+          props.capability.discardReview?.(frozen)
         },
         { key, size: "large" },
       )
@@ -513,6 +576,62 @@ export function ExternalFirstSend(props: {
         </text>
       </Show>
     </box>
+  )
+}
+
+function CommandApproval(props: { request: LiveApproval; reply: (decision: "allow-once" | "deny") => Promise<void> }) {
+  const theme = useTheme().surface("dialog")
+  const dimensions = useTerminalDimensions()
+  const [active, setActive] = createSignal(0)
+  const [sending, setSending] = createSignal(false)
+  const height = () => Math.max(1, Math.min(18, Math.floor(dimensions().height * 0.75) - 9))
+  const canAllow = () => dimensions().width >= 32 && height() >= 2
+  createEffect(() => {
+    if (!canAllow()) setActive(0)
+  })
+  let scroll: ScrollBoxRenderable | undefined
+  const choose = async (decision: "allow-once" | "deny") => {
+    if (sending() || (decision === "allow-once" && !canAllow()) || Date.now() >= props.request.expiresAt) return
+    setSending(true)
+    try {
+      await props.reply(decision)
+    } finally {
+      setSending(false)
+    }
+  }
+  const deny = { label: "Deny", run: () => void choose("deny") }
+  const allow = { label: "Allow once", run: () => void choose("allow-once") }
+  const buttons = () => (canAllow() ? [deny, allow] : [deny])
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      { bind: "return", title: "Activate selected action", group: "Dialog", run: () => buttons()[active()]?.run() },
+      ...["left", "right", "tab", "shift+tab"].map((bind) => ({
+        bind,
+        title: "Change selected action",
+        group: "Dialog",
+        run: () => void setActive((previous) => (canAllow() ? 1 - previous : 0)),
+      })),
+      { bind: "pageup", title: "Previous approval page", group: "Dialog", run: () => scroll?.scrollBy(-height()) },
+      { bind: "pagedown", title: "Next approval page", group: "Dialog", run: () => scroll?.scrollBy(height()) },
+    ],
+  }))
+  return (
+    <DialogLayout
+      header={<DialogHeader title="External command approval" />}
+      buttons={<DialogButtons buttons={buttons()} active={active()} onActive={setActive} />}
+    >
+      <text fg={theme.text.muted} wrapMode="word">
+        Deny does not undo prior work. PgUp/PgDn scroll.
+      </text>
+      <scrollbox height={height()} ref={(value) => (scroll = value)}>
+        <text fg={theme.text.base} wrapMode="char">{`Command:\n${props.request.command}`}</text>
+        <text fg={theme.text.base} wrapMode="char">{`Working directory:\n${props.request.cwd}`}</text>
+        <Show when={props.request.reason !== undefined}>
+          <text fg={theme.text.base} wrapMode="char">{`Reason:\n${props.request.reason}`}</text>
+        </Show>
+      </scrollbox>
+    </DialogLayout>
   )
 }
 

@@ -113,16 +113,53 @@ const Status = Schema.Union([
 
 const attemptID = Schema.String.check(Schema.isUUID())
 const turn = PositiveInt
+const interactiveApprovals = Schema.optionalKey(Schema.Literal(true))
+const approvalToken = Schema.optionalKey(Schema.String)
+const SendDraft = Schema.Struct({ ...Draft.fields, interactiveApprovals }).annotate({
+  identifier: "ExternalSession.SendDraft",
+})
 const SendCapability = Schema.Union([
   Schema.Struct({ canSend: Schema.Literal(false) }),
-  Schema.Struct({ canSend: Schema.Literal(true), nextTurn: turn, multiTurn: Schema.Boolean, policy: HarnessPolicy }),
+  Schema.Struct({
+    canSend: Schema.Literal(true),
+    nextTurn: turn,
+    multiTurn: Schema.Boolean,
+    policy: HarnessPolicy,
+    interactiveApprovals,
+  }),
 ]).annotate({ identifier: "ExternalSession.SendCapability" })
-const SendReview = Schema.Struct({ reviewID, attemptID, turn, expiresAt: Schema.Int, policy: HarnessPolicy }).annotate({
+const SendReview = Schema.Struct({
+  reviewID,
+  attemptID,
+  turn,
+  expiresAt: Schema.Int,
+  policy: HarnessPolicy,
+  approvalToken,
+}).annotate({
   identifier: "ExternalSession.SendReview",
 })
-const SendConfirm = Schema.Struct({ ...Confirm.fields, turn, attemptID }).annotate({
+const SendConfirm = Schema.Struct({ ...Confirm.fields, turn, attemptID, approvalToken }).annotate({
   identifier: "ExternalSession.SendConfirm",
 })
+// Missing credentials are indistinguishable from a wrong credential on the broker routes.
+const ApprovalAccess = Schema.Struct({ ...destination, attemptID, approvalToken }).annotate({
+  identifier: "ExternalSession.SendApprovalAccess",
+})
+const requestID = Schema.String.check(Schema.isUUID())
+const ApprovalReply = Schema.Struct({
+  ...ApprovalAccess.fields,
+  requestID,
+  decision: Schema.Literals(["allow-once", "deny"]),
+}).annotate({ identifier: "ExternalSession.SendApprovalReply" })
+const PendingApproval = Schema.Struct({
+  requestID,
+  attemptID,
+  kind: Schema.Literal("command"),
+  command: Schema.String,
+  cwd: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
+  expiresAt: Schema.Int,
+}).annotate({ identifier: "ExternalSession.PendingApproval" })
 const acknowledged = { status: Schema.Literal("acknowledged"), stopReason, turn, multiTurn: Schema.Boolean }
 const unknown = { status: Schema.Literal("unknown"), turn }
 const SendConfirmation = Schema.Union([
@@ -318,7 +355,7 @@ export const ExternalSessionEndpoints = [
   sendEndpoint(
     "sendReview",
     "send-review",
-    Draft,
+    SendDraft,
     SendReview,
     "Review an exact external message",
     "Returns a short-lived bearer review and a separate, non-authorizing attempt ID. This does not send anything.",
@@ -338,5 +375,21 @@ export const ExternalSessionEndpoints = [
     SendStatus,
     "Read the external send status",
     "Reads the durable outcome without contacting the harness. Recover a confirmation only from an acknowledgement of the exact turn and attempt ID. This endpoint never returns reply text.",
+  ),
+  sendEndpoint(
+    "sendApprovalPending",
+    "send-approval-pending",
+    ApprovalAccess,
+    Schema.Struct({ pending: Schema.NullOr(PendingApproval) }),
+    "Read a live external command approval",
+    "Returns the live command only to the initiating client with the approval token for this attempt.",
+  ),
+  sendEndpoint(
+    "sendApprovalReply",
+    "send-approval-reply",
+    ApprovalReply,
+    Schema.Struct({ applied: Schema.Boolean }),
+    "Reply to a live external command approval",
+    "Selects Allow once or Deny for the exact live request. A stale or unauthorized reply does not consume it.",
   ),
 ] as const

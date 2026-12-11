@@ -279,13 +279,14 @@ it.live("v2 Turn 1 is available without multi-turn and reply text only crosses t
     expect(rows.map(({ value }) => JSON.parse(value))).toEqual([
       {
         kind: "turn-acknowledged",
-        owner: review.reviewID,
+        owner: expect.any(String),
         wrapperID: target.sessionID,
         attemptID: review.attemptID,
         turn: 1,
         stopReason: "end_turn",
       },
     ])
+    expect(JSON.stringify(rows)).not.toContain(review.reviewID)
     expect((yield* fixture.wire).find((frame) => frame.journalAtPrompt)).toEqual({ journalAtPrompt: "turn-attempted" })
   }),
 )
@@ -691,6 +692,29 @@ it.live("serves exact first-send confirmation and durable recovery through authe
           expect(yield* call(method, payload, { auth: "" })).toMatchObject({ status: 401 })
           expect(yield* call(method, payload, { auth: "Basic invalid" })).toMatchObject({ status: 401 })
           expect(yield* call(method, payload, { origin: "https://wrong.invalid" })).toMatchObject({ status: 403 })
+        }
+        for (const [operation, input] of [
+          ["pending", { ...target, attemptID: crypto.randomUUID() }],
+          ["reply", { ...target, attemptID: crypto.randomUUID(), requestID: crypto.randomUUID(), decision: "deny" }],
+        ] as const) {
+          const url = new URL(`/api/experimental/external-session/send-approval-${operation}`, listener.url)
+          url.searchParams.set("directory", fixture.directory)
+          for (const [credentials, status] of [
+            [{ authorization: "Basic invalid" }, 401],
+            [{ authorization: host.authorization!, origin: "https://wrong.invalid" }, 403],
+            [{ authorization: host.authorization! }, 200],
+          ] as const) {
+            const result = yield* Effect.promise(() =>
+              fetch(url, {
+                method: "POST",
+                headers: { "content-type": "application/json", ...credentials },
+                body: JSON.stringify(input),
+              }),
+            )
+            expect(result.status).toBe(status)
+            expect(result.headers.get("cache-control")).toBe("no-store")
+            yield* Effect.promise(() => result.body?.cancel() ?? Promise.resolve())
+          }
         }
         expect(yield* call("capability", target, { origin: listener.url.origin })).toMatchObject({
           status: 200,
@@ -1110,9 +1134,10 @@ it.live("requires a fresh review after refusal and fences a lost reply after res
     expect(persisted[0]?.key).toMatch(/^acp-first-send-target\/v1\/[a-f0-9]{64}$/)
     expect(JSON.parse(persisted[0]!.value)).toEqual({
       kind: "attempted",
-      owner: saved.fresh.reviewID,
+      owner: expect.any(String),
       wrapperID: saved.input.sessionID,
     })
+    expect(persisted[0]!.value).not.toContain(saved.fresh.reviewID)
 
     const different = yield* server.open(saved.input.externalSessionID.trimEnd())
     expect(yield* server.at(server.service.receipt(different.sessionID))).toEqual({ status: "not-started" })
