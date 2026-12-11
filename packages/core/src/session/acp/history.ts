@@ -249,7 +249,7 @@ export function runtimeInstructions(options: {
     ...(!options.routingOffered || !options.bridgeTools?.has("shell") ? ["shell commands"] : []),
     "web fetch/search",
     "planning steps",
-    ...(!options.routingOffered || !options.bridgeTools?.has("subagent") ? ["your own subagents"] : []),
+    "your own subagents",
   ]
   const lines = [
     "<opencode_acp_runtime>",

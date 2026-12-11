@@ -202,8 +202,10 @@ tool calls while an interactive ACP prompt is active.
   them next to its own tools and calls them as `mcp_<bridge>_<tool>`. When agy
   advertises `systemPrompt.append` and HTTP MCP, session setup appends a rule to
   its system prompt: run commands with OpenCode's `shell`, use `background: true`
-  for long ones, delegate with OpenCode's `subagent`, and don't use `run_command`
-  or `invoke_subagent`, whose work OpenCode can't show, stop or recover. The rule
+  for long ones, and don't use `run_command`, whose work OpenCode can't show, stop
+  or recover. When OpenCode's `subagent` tool is offered, the prompt explains when
+  to use it (including `sessionID` follow-ups and OpenCode UI tracking/recovery)
+  while still allowing `invoke_subagent` with the visibility trade-off noted. The rule
   goes out on `session/resume` too, where agy also applies it, and it names the
   tools, never a bridge instance, so a resume with a new bridge keeps it true.
 - Once the rule went out with a bridge the agent was offered, and the agent has
@@ -365,8 +367,10 @@ results, remote ACP session IDs, raw peer errors, or credentials.
 
 - OpenCode's built-in file tools are not forwarded to the agent; the agent uses its
   own harness for those operations, and reaches OpenCode's `shell` and `subagent`
-  only through the bridge. Its own `invoke_subagent` asks no permission, so only
-  the system prompt rule steers delegation. Portable user/project instructions (`AGENTS.md`,
+  only through the bridge. Its own `invoke_subagent` asks no permission and
+  remains available when an Antigravity-native subagent fits better; the system
+  prompt explains OpenCode's `subagent` capabilities and visibility trade-offs
+  instead of forbidding `invoke_subagent`. Portable user/project instructions (`AGENTS.md`,
   `CLAUDE.md`, configured references, API instruction entries, and selected agent prompt)
   and an ACP skills catalog (with `SKILL.md` file paths for on-demand reading) are
   injected when starting or rebuilding an ACP session (including after compaction).

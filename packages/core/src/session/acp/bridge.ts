@@ -107,27 +107,25 @@ export function routingInstructions(toolNames: ReadonlySet<string>): string | un
   const shell = toolNames.has("shell")
   const subagent = toolNames.has("subagent")
   if (!shell && !subagent) return
-  const ownership = shell && subagent ? "command execution and delegation" : shell ? "command execution" : "delegation"
-  const lines = [
-    `This session runs inside OpenCode, which owns ${ownership} here. OpenCode's tools are on its MCP server, whose name starts with \`opencode-\`.`,
-  ]
-  if (shell)
+  const intro =
+    shell && subagent
+      ? "This session runs inside OpenCode, which owns command execution and exposes OpenCode subagents on its MCP server (whose name starts with `opencode-`)."
+      : shell
+        ? "This session runs inside OpenCode, which owns command execution here. OpenCode's tools are on its MCP server, whose name starts with `opencode-`."
+        : "This session runs inside OpenCode, which exposes OpenCode subagents on its MCP server (whose name starts with `opencode-`)."
+  const lines = [intro]
+  if (shell) {
     lines.push(
       "- Run every shell command with OpenCode's `shell` tool. Pass `background: true` for anything that may take more than a minute; its result comes back to you as a new message, so end your turn instead of waiting for it.",
-    )
-  if (subagent) lines.push("- Delegate work with OpenCode's `subagent` tool.")
-  if (shell && subagent)
-    lines.push(
-      "- Don't use `run_command` or `invoke_subagent`. OpenCode can't show, stop or recover the work they start, and the user sees a session that looks stuck. If a `run_command` call is rejected, run the same command with OpenCode's `shell` tool.",
-    )
-  else if (shell)
-    lines.push(
       "- Don't use `run_command`. OpenCode can't show, stop or recover the work it starts, and the user sees a session that looks stuck. If a `run_command` call is rejected, run the same command with OpenCode's `shell` tool.",
     )
-  else
+  }
+  if (subagent) {
     lines.push(
-      "- Don't use `invoke_subagent`. OpenCode can't show, stop or recover the work it starts, and the user sees a session that looks stuck.",
+      "- Use OpenCode's `subagent` tool when you want an OpenCode agent (cross-provider backup, specialized roles, or background work tracked in OpenCode's UI that survives restarts and wakes you with its result). Pass `sessionID` to continue an existing child session instead of starting a new one.",
+      "- You may still use `invoke_subagent` when an Antigravity-native subagent fits better, keeping in mind that OpenCode can't show, stop or recover work started inside `invoke_subagent`.",
     )
+  }
   return lines.join("\n")
 }
 
