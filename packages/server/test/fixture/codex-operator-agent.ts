@@ -1,0 +1,64 @@
+import { appendFileSync } from "node:fs"
+import { createInterface } from "node:readline"
+
+const [, , role, shellCanary, ...args] = process.argv
+const record = (entry: object) => appendFileSync("codex-operator-wire.ndjson", `${JSON.stringify(entry)}\n`)
+const send = (frame: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }))
+record({ role, shellCanary, canary: process.env.OPENCODE_CODEX_TEST_CANARY ?? null, args })
+
+const agentInfo = { name: "@agentclientprotocol/codex-acp", version: "2.13.0" }
+let pending: number | undefined
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params, result } = JSON.parse(line)
+  record({ role, method, params, result })
+  const reply = (result: object) => send({ id, result })
+  if (method === "initialize") {
+    reply({
+      protocolVersion: 1,
+      agentInfo,
+      ...(role === "restore"
+        ? { _meta: { codexSessionReadScope: params.clientCapabilities?._meta?.codexSessionReadScope } }
+        : { agentCapabilities: { sessionCapabilities: role === "writer" ? { resume: {} } : { list: {} } } }),
+    })
+  } else if (role === "listing" && method === "session/list") {
+    reply({ sessions: [{ sessionId: "owned:listed", cwd: process.cwd() }] })
+  } else if (role === "restore" && method === "_session/verifyReadScope") {
+    reply({ verified: params.cwd === process.cwd() && params.sessionId.startsWith("owned:") })
+  } else if (role === "writer" && method === "session/resume") {
+    const mode = await Bun.file("codex-operator-mode").text()
+    if (mode === "busy") {
+      send({
+        id,
+        error: {
+          code: -32600,
+          message: "Fixture",
+          data: { reason: "thread_active_writer", threadId: params.sessionId },
+        },
+      })
+    } else {
+      reply({
+        sessionId: params.sessionId,
+        configOptions: [
+          { id: "mode", category: "mode", type: "select", currentValue: mode, options: [{ value: mode }] },
+        ],
+      })
+    }
+  } else if (role === "writer" && method === "session/prompt") {
+    if (params.sessionId === "owned:lost") process.exit(0)
+    pending = id
+    send({
+      id: 42,
+      method: "session/request_permission",
+      params: {
+        sessionId: params.sessionId,
+        toolCall: { toolCallId: "fixture", title: "Fixture", status: "pending" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+    })
+  } else if (role === "writer" && id === 42 && pending !== undefined && result?.outcome?.outcome === "cancelled") {
+    send({ id: pending, result: { stopReason: "end_turn" } })
+    pending = undefined
+  } else {
+    throw new Error(`Unexpected ${role} fixture method: ${method}`)
+  }
+}

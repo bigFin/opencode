@@ -1,0 +1,344 @@
+import { expect } from "bun:test"
+import { chmod, mkdir, rename, symlink, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { codexBackend } from "@opencode/core/session/acp/codex"
+import { Effect } from "effect"
+import { withEnv } from "../../core/test/fixture/env"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { it } from "../../core/test/lib/effect"
+import { serveRoutes } from "./fixture/routes"
+
+const adapterID = "codex-acp"
+const endpoint = "/api/experimental/external-session"
+const canary = "synthetic-server-only"
+const flags = {
+  external_session_restore: true,
+  external_session_list: true,
+  codex_acp_restore: true,
+  external_session_first_send: true,
+  codex_acp_first_send: true,
+  antigravity: false,
+}
+const test = process.platform === "win32" ? it.live.skip : it.live // POSIX launchers and private file modes.
+const fixture = Effect.gen(function* () {
+  const { path: root } = yield* tmpdirScoped()
+  const profile = path.join(root, "private profile")
+  const config = path.join(profile, "codex", "config.toml")
+  const binary = path.join(root, "fake codex binary")
+  const listing = path.join(root, "list")
+  const restore = path.join(root, "restore")
+  const writer = path.join(root, "writer")
+  const agent = path.join(import.meta.dir, "fixture", "codex-operator-agent.ts")
+  const setConfig = (value: string) => Effect.promise(() => writeFile(config, value, { mode: 0o600 }))
+  yield* Effect.promise(async () => {
+    await mkdir(profile, { mode: 0o700 })
+    await mkdir(path.dirname(config))
+    await writeFile(binary, "#!/bin/sh\nexit 99\n", { mode: 0o700 })
+    for (const [role, file] of Object.entries({ listing, restore, writer })) {
+      await writeFile(
+        file,
+        `#!/bin/sh\nexec "${process.execPath}" "${agent}" "${role}" "\${OPENCODE_CODEX_TEST_CANARY-unset}" "$@"\n`,
+        { mode: 0o700 },
+      )
+    }
+  })
+  yield* setConfig("[fixture]\nvalue = 1\n")
+  const host = yield* serveRoutes({
+    database: { path: ":memory:" },
+    config: { directory: root, claude: false },
+    models: { fetch: false },
+    fs: { filewatcher: false },
+    app: { channel: "local" },
+  })
+  const project = Effect.fnUntraced(function* (name: string, without?: keyof typeof flags) {
+    const directory = path.join(root, name)
+    yield* Effect.promise(async () => {
+      await mkdir(directory)
+      await Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          experimental: { all_flags: true, ...flags, ...(without && { [without]: undefined }) },
+          providers: { [adapterID]: { package: "" } },
+        }),
+      )
+    })
+    yield* host.pluginsLoaded(directory)
+    const call = (route = "", input?: object) =>
+      Effect.promise(async () => {
+        const url = new URL(`${endpoint}${route}`, "http://opencode.local")
+        url.searchParams.set("directory", directory)
+        const response = await host.fetch(
+          url,
+          input && {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(input),
+          },
+        )
+        return { status: response.status, body: await response.json() }
+      })
+    const wire = Effect.promise(async () => {
+      const file = Bun.file(path.join(directory, "codex-operator-wire.ndjson"))
+      return (await file.exists())
+        ? (await file.text())
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : []
+    })
+    return {
+      directory,
+      call,
+      wire,
+      open: (externalSessionID: string) => call("/open", { adapterID, externalSessionID }),
+      mode: (mode: string) => Effect.promise(() => Bun.write(path.join(directory, "codex-operator-mode"), mode)),
+    }
+  })
+  const env = {
+    OPENCODE_CODEX_SCOPED_RESTORE_PATH: restore,
+    OPENCODE_CODEX_BINARY_PATH: binary,
+    OPENCODE_CODEX_PROFILE_PATH: profile,
+    OPENCODE_CODEX_WRITER_LAUNCHER_PATH: writer,
+    OPENCODE_CODEX_ACP_PATH: undefined,
+    OPENCODE_CODEX_TEST_CANARY: canary,
+    OPENCODE_FLAGS: undefined,
+  }
+  return { env, project, profile, config, setConfig, binary, listing, restore, writer }
+})
+
+test("qualifies listing and exact open independently, and launches scoped verification with only explicit argv", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    yield* withEnv(f.env, () =>
+      Effect.gen(function* () {
+        const p = yield* f.project("browse-and-restore")
+        const catalog = (listing: boolean, exactID: boolean) => ({
+          status: 200,
+          body: { data: { adapters: [{ id: adapterID, name: "Codex ACP", listing, exactID }] } },
+        })
+        const absent = { status: 200, body: { data: { adapters: [] } } }
+        const externalSessionID = "owned:exact"
+        const listingOnly = { OPENCODE_CODEX_SCOPED_RESTORE_PATH: undefined, OPENCODE_CODEX_ACP_PATH: f.listing }
+        const refused = { status: 409, body: { reason: "unsupported" } }
+        yield* withEnv({ OPENCODE_CODEX_SCOPED_RESTORE_PATH: undefined }, () =>
+          Effect.gen(function* () {
+            expect(yield* p.call()).toMatchObject(absent)
+            expect(yield* p.open(externalSessionID)).toMatchObject({
+              status: 404,
+              body: { reason: "adapter-unavailable" },
+            })
+          }),
+        )
+        yield* withEnv(listingOnly, () =>
+          Effect.gen(function* () {
+            expect(yield* p.call()).toMatchObject(catalog(true, false))
+            expect(yield* p.open(externalSessionID)).toMatchObject(refused)
+            expect(yield* p.wire).toEqual([])
+            expect(yield* p.call("/list", { adapterID })).toMatchObject({
+              status: 200,
+              body: { data: { sessions: [{ externalSessionID: "owned:listed" }] } },
+            })
+            expect((yield* p.wire)[0]).toEqual({ role: "listing", shellCanary: canary, canary, args: [] })
+          }),
+        )
+
+        const restoreLink = f.restore + "-symlink"
+        const profileLink = f.profile + "-symlink"
+        yield* Effect.promise(() => Promise.all([symlink(f.restore, restoreLink), symlink(f.profile, profileLink)]))
+        for (const invalid of [
+          { OPENCODE_CODEX_SCOPED_RESTORE_PATH: restoreLink },
+          { OPENCODE_CODEX_SCOPED_RESTORE_PATH: path.relative(process.cwd(), f.restore) },
+          { OPENCODE_CODEX_SCOPED_RESTORE_PATH: f.restore + "-missing" },
+          { OPENCODE_CODEX_BINARY_PATH: undefined },
+          { OPENCODE_CODEX_BINARY_PATH: f.profile },
+          { OPENCODE_CODEX_PROFILE_PATH: undefined },
+          { OPENCODE_CODEX_PROFILE_PATH: profileLink },
+        ]) {
+          expect(yield* withEnv(invalid, () => p.call())).toMatchObject(absent)
+        }
+        for (const [file, mode] of [
+          [f.restore, 0o720],
+          [f.binary, 0o702],
+          [f.profile, 0o750],
+        ] as const) {
+          yield* Effect.promise(() => chmod(file, mode))
+          expect(yield* p.call()).toMatchObject(absent)
+          yield* Effect.promise(() => chmod(file, 0o700))
+        }
+
+        const start = (yield* p.wire).length
+        expect(yield* p.call()).toMatchObject(catalog(false, true))
+        expect(yield* p.open("unowned:other")).toMatchObject({ status: 409, body: { reason: "refused" } })
+        const opened = yield* p.open(externalSessionID)
+        expect(opened).toMatchObject({
+          status: 200,
+          body: { data: { adapterID, externalSessionID, readOnly: true, history: "unavailable" } },
+        })
+        yield* withEnv({ OPENCODE_CODEX_ACP_PATH: f.listing }, () =>
+          Effect.gen(function* () {
+            expect(yield* p.call()).toMatchObject(catalog(true, true))
+            expect(yield* p.open(externalSessionID)).toEqual(opened)
+            expect(yield* p.open("owned:both")).toMatchObject({ status: 200 })
+          }),
+        )
+        expect(yield* withEnv(listingOnly, () => p.open(externalSessionID))).toMatchObject(refused)
+        expect((yield* p.wire).slice(start)).toEqual(
+          ["unowned:other", externalSessionID, "owned:both"].flatMap((sessionId) => [
+            {
+              role: "restore",
+              shellCanary: "unset",
+              canary: null,
+              args: ["--codex-binary", f.binary, "--profile", f.profile],
+            },
+            {
+              role: "restore",
+              method: "initialize",
+              params: { protocolVersion: 1, clientCapabilities: { _meta: { codexSessionReadScope: { version: 1 } } } },
+            },
+            { role: "restore", method: "_session/verifyReadScope", params: { sessionId, cwd: p.directory } },
+          ]),
+        )
+      }),
+    )
+  }))
+
+test("offers only the operator writer policy, refuses stale reviews, and never resends an attempted draft", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    yield* withEnv({ ...f.env, OPENCODE_CODEX_ACP_PATH: f.listing }, () =>
+      Effect.gen(function* () {
+        const target = (externalSessionID: string, sessionID: string) => ({ adapterID, externalSessionID, sessionID })
+        const unavailable = { status: 200, body: { canSend: false } }
+        for (const flag of [
+          "external_session_first_send",
+          "codex_acp_first_send",
+          "external_session_restore",
+          "codex_acp_restore",
+        ] as const) {
+          const disabled = yield* f.project(flag, flag)
+          const opened = yield* disabled.open("owned:disabled")
+          if (flag.endsWith("restore")) expect(opened).toMatchObject({ status: 404 })
+          else expect(opened).toMatchObject({ status: 200 })
+          expect(
+            yield* disabled.call(
+              "/first-send-capability",
+              target("owned:disabled", opened.body.data?.sessionID ?? "ses_unavailable"),
+            ),
+          ).toMatchObject(unavailable)
+        }
+        const p = yield* f.project("write")
+        const draft = Effect.fnUntraced(function* (externalSessionID: string, text: string) {
+          const opened = yield* p.open(externalSessionID)
+          expect(opened.status).toBe(200)
+          const destination = target(externalSessionID, opened.body.data.sessionID)
+          return { destination, input: { ...destination, text } }
+        })
+        const ok = yield* draft("owned:success", "  Exact draft\n ")
+        const lost = yield* draft("owned:lost", "Loss is not retries.")
+        const capability = p.call("/first-send-capability", ok.destination)
+        for (const invalid of [
+          { OPENCODE_CODEX_WRITER_LAUNCHER_PATH: undefined },
+          { OPENCODE_CODEX_WRITER_LAUNCHER_PATH: f.restore + "-missing" },
+          { OPENCODE_CODEX_SCOPED_RESTORE_PATH: undefined },
+        ])
+          expect(yield* withEnv(invalid, () => capability)).toMatchObject(unavailable)
+        const writerLink = f.writer + "-symlink"
+        yield* Effect.promise(() => symlink(f.writer, writerLink))
+        expect(yield* withEnv({ OPENCODE_CODEX_WRITER_LAUNCHER_PATH: writerLink }, () => capability)).toMatchObject(
+          unavailable,
+        )
+        const savedConfig = f.config + ".saved"
+        yield* Effect.promise(() => rename(f.config, savedConfig))
+        expect(yield* capability).toMatchObject(unavailable)
+        yield* Effect.promise(() => symlink(savedConfig, f.config))
+        expect(yield* capability).toMatchObject(unavailable)
+        yield* Effect.promise(async () => {
+          await rename(savedConfig, f.config)
+          await chmod(f.config, 0o640)
+        })
+        expect(yield* capability).toMatchObject(unavailable)
+        yield* Effect.promise(() => chmod(f.config, 0o600))
+        const beforeReview = yield* p.wire
+        const initial = yield* capability
+        expect(initial).toMatchObject({
+          status: 200,
+          body: { canSend: true, policy: { id: "codex-read-only-v1" } },
+        })
+        expect(initial.body.policy.revision).toMatch(/^[0-9a-f]{64}$/)
+        expect(initial.body.policy.disclosure).toBe(
+          "Codex runs tools under this server’s Codex policy (read-only sandbox, on-request approval with user reviewer, goals disabled). Some tools can run without asking here. If Codex requests approval, OpenCode cancels it.",
+        )
+        const review = Effect.fnUntraced(function* (input: typeof ok.input) {
+          const reviewed = yield* p.call("/first-send-review", input)
+          expect(reviewed.status).toBe(200)
+          const {
+            reviewID,
+            policy: { id, revision },
+          } = reviewed.body
+          return { ...input, reviewID, policy: { id, revision } }
+        })
+        const confirm = (input: Effect.Success<ReturnType<typeof review>>) => p.call("/first-send-confirm", input)
+        const stale = yield* review(ok.input)
+        expect(stale.policy.revision).toBe(initial.body.policy.revision)
+        yield* f.setConfig("[fixture]\nvalue = 2\n")
+        expect((yield* capability).body.policy.revision).not.toBe(stale.policy.revision)
+        expect(yield* confirm(stale)).toMatchObject({ status: 409, body: { reason: "policy-changed" } })
+        expect(yield* p.wire).toEqual(beforeReview)
+
+        // A stat change invalidates the executable cache; the transaction-safe check can't refill it.
+        for (const file of [f.writer, f.binary]) {
+          const revision = (yield* capability).body.policy.revision
+          yield* Effect.promise(() => writeFile(file, "\n# change\n", { flag: "a" }))
+          expect(codexBackend.firstSendPolicy?.(p.directory, { cachedOnly: true })).toBeUndefined()
+          const refreshed = (yield* capability).body.policy.revision
+          expect(refreshed).not.toBe(revision)
+          expect(codexBackend.firstSendPolicy?.(p.directory, { cachedOnly: true })?.policy.revision).toBe(refreshed)
+        }
+
+        yield* p.mode("busy")
+        const busy = yield* review(ok.input)
+        expect(yield* confirm(busy)).toMatchObject({ status: 409, body: { reason: "busy" } })
+        expect(yield* p.call("/first-send-status", ok.destination)).toMatchObject({ body: { status: "not-attempted" } })
+        yield* p.mode("workspace-write")
+        const wrongMode = yield* review(ok.input)
+        expect(yield* confirm(wrongMode)).toMatchObject({ status: 409, body: { reason: "policy-unverified" } })
+        yield* p.mode("read-only")
+        const fresh = yield* review(ok.input)
+        const results = yield* Effect.all([confirm(fresh), confirm(fresh)], { concurrency: "unbounded" })
+        expect(results.map((result) => result.status).sort()).toEqual([200, 409])
+        expect(results.find((result) => result.status === 200)?.body).toEqual({
+          status: "acknowledged",
+          stopReason: "end_turn",
+        })
+        expect(results.find((result) => result.status === 409)?.body).toMatchObject({ reason: "invalid-review" })
+        const uncertain = yield* review(lost.input)
+        expect(yield* confirm(uncertain)).toEqual({ status: 200, body: { status: "unknown" } })
+        expect(yield* confirm(uncertain)).toMatchObject({ status: 409, body: { reason: "invalid-review" } })
+        expect(yield* p.call("/first-send-status", lost.destination)).toMatchObject({ body: { status: "unknown" } })
+        expect(yield* p.call("/first-send-review", lost.input)).toMatchObject({
+          status: 409,
+          body: { reason: "slot-unavailable" },
+        })
+
+        const sent = (yield* p.wire).slice(beforeReview.length)
+        expect(sent.every((entry) => entry.role === "writer")).toBe(true)
+        expect(sent.filter((entry) => entry.args)).toEqual(
+          Array.from({ length: 4 }, () => ({
+            role: "writer",
+            shellCanary: "unset",
+            canary: null,
+            args: ["--codex-binary", f.binary, "--profile", f.profile, "--policy", "read-only"],
+          })),
+        )
+        expect(sent.filter((entry) => entry.method === "session/prompt").map((entry) => entry.params)).toEqual(
+          [ok, lost].map(({ input }) => ({
+            sessionId: input.externalSessionID,
+            prompt: [{ type: "text", text: input.text }],
+          })),
+        )
+        expect(sent.filter((entry) => entry.result)).toEqual([
+          { role: "writer", result: { outcome: { outcome: "cancelled" } } },
+        ])
+      }),
+    )
+  }))

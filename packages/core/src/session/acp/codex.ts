@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import type { Client, InitializeResponse } from "@agentclientprotocol/sdk"
-import { accessSync, constants, statSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { accessSync, constants, readFileSync, realpathSync, statSync, type Stats } from "node:fs"
 import path from "node:path"
 import { connect } from "#acp-connection"
 import { Provider } from "@opencode/schema/provider"
@@ -27,7 +28,51 @@ function launcher() {
   }
 }
 
+function operatorExecutable(executable: string | undefined) {
+  if (!executable || realpathSync(executable) !== executable) return
+  const stat = statSync(executable)
+  if (!stat.isFile() || (stat.mode & 0o022) !== 0) return
+  accessSync(executable, constants.X_OK)
+  return { path: executable, stat }
+}
+
+function privateProfile(profile: string | undefined) {
+  if (!profile || realpathSync(profile) !== profile) return
+  const stat = statSync(profile)
+  if (stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0) return profile
+}
+
+function scopedRestore() {
+  try {
+    const launcher = operatorExecutable(process.env.OPENCODE_CODEX_SCOPED_RESTORE_PATH)
+    if (!launcher) return
+    const binary = operatorExecutable(process.env.OPENCODE_CODEX_BINARY_PATH)
+    const profile = privateProfile(process.env.OPENCODE_CODEX_PROFILE_PATH)
+    if (binary && profile) return { launcher, binary, profile }
+  } catch {
+    return
+  }
+}
+
+const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex")
+const executableHashes = new Map<string, { key: string; digest: string }>()
+function executableHash(executable: { path: string; stat: Stats }, cachedOnly?: true) {
+  const { dev, ino, size, mtimeMs } = executable.stat
+  const key = JSON.stringify([dev, ino, size, mtimeMs])
+  const cached = executableHashes.get(executable.path)
+  if (cached?.key === key) return cached.digest
+  // A file change under the dispatch guard must not rehash large executables
+  // while the first-send transaction is holding SQLite's writer lock.
+  if (cachedOnly) return
+  const digest = sha256(readFileSync(executable.path))
+  executableHashes.set(executable.path, { key, digest })
+  return digest
+}
+
 const id = Provider.ID.make("codex-acp")
+const policyID = "codex-read-only-v1"
+const disclosure =
+  "Codex runs tools under this server’s Codex policy (read-only sandbox, on-request approval with user reviewer, goals disabled). Some tools can run without asking here. If Codex requests approval, OpenCode cancels it."
 const qualifiedAdapter = (info: InitializeResponse["agentInfo"]) =>
   info?.name === "@agentclientprotocol/codex-acp" && info.version === "2.13.0"
 
@@ -37,10 +82,8 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
   providerID: id,
   restoreOnly: true,
   flag: "codex_acp_restore",
-  // Text-only transport and denied ACP permission requests do not establish
-  // the restored Codex profile's own automatic tool execution policy.
   firstSendFlag: "codex_acp_first_send",
-  existingAvailable: () => launcher() !== undefined,
+  existingAvailable: () => launcher() !== undefined || scopedRestore() !== undefined,
   listing(cwd) {
     if (cwd.trim() !== cwd) return // The pinned adapter trims its cwd filter.
     const executable = launcher()
@@ -51,29 +94,97 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
       ignoredNotifications: ["_auth/status_update", "auth/status_update"],
     }
   },
-  // Resume may start a saved active goal before any prompt. No new wrappers
-  // can be opened until native passive reading AND scope membership qualify.
+  get verifyRead(): AcpBackend.ExistingDescriptor["verifyRead"] {
+    const restore = scopedRestore()
+    if (!restore) return
+    const command = [
+      restore.launcher.path,
+      "--codex-binary",
+      restore.binary.path,
+      "--profile",
+      restore.profile,
+    ] as const
+    return async (cwd, signal, sessionId) => {
+      const { verifyReadScope } = await import("./verify-read-scope.js")
+      await verifyReadScope(command, cwd, sessionId, signal, undefined, {})
+    }
+  },
+  firstSendPolicy(_cwd, options) {
+    const restore = scopedRestore()
+    if (!restore) return
+    try {
+      const writer = operatorExecutable(process.env.OPENCODE_CODEX_WRITER_LAUNCHER_PATH)
+      if (!writer) return
+      const config = path.join(restore.profile, "codex", "config.toml")
+      if (realpathSync(config) !== config) return
+      const stat = statSync(config)
+      if (!stat.isFile() || (stat.mode & 0o077) !== 0) return
+      const writerHash = executableHash(writer, options?.cachedOnly)
+      const binaryHash = executableHash(restore.binary, options?.cachedOnly)
+      if (!writerHash || !binaryHash) return
+      const revision = sha256(
+        JSON.stringify([
+          policyID,
+          writer.path,
+          writerHash,
+          restore.binary.path,
+          binaryHash,
+          restore.profile,
+          sha256(readFileSync(config)),
+        ]),
+      )
+      const command = [
+        writer.path,
+        "--codex-binary",
+        restore.binary.path,
+        "--profile",
+        restore.profile,
+        "--policy",
+        "read-only",
+      ] as const
+      return {
+        policy: { id: policyID, disclosure, revision },
+        connectExisting: (cwd, client, signal, sessionId) =>
+          connectExistingCodexWriter(command, cwd, client, signal, sessionId, {}),
+        verify: (evidence) => evidence.mode === "read-only",
+      }
+    } catch {
+      return
+    }
+  },
 }
 
-// Writer-only transport. It is not registered for read-only open or send.
-export async function connectExistingCodexWriter(cwd: string, client: Client, signal: AbortSignal, sessionId: string) {
+// Writer-only transport. The caller supplies the qualified command and its environment.
+export async function connectExistingCodexWriter(
+  command: readonly [string, ...string[]],
+  cwd: string,
+  client: Client,
+  signal: AbortSignal,
+  sessionId: string,
+  env: NodeJS.ProcessEnv,
+) {
   if (!sessionId.trim() || !sessionId.isWellFormed())
     throw new RestoreRejection("refused", "Expected an exact Codex session ID")
-  const executable = launcher()
-  if (!executable) throw new RestoreRejection("unsupported", "No configured Codex ACP launcher")
-  return connect([executable], cwd, client, signal, {
-    sessionId,
-    exact: true,
-    resumeOnly: true,
-    qualify: ({ agentInfo, agentCapabilities }) => {
-      if (!qualifiedAdapter(agentInfo) || !agentCapabilities?.sessionCapabilities?.resume)
-        throw new RestoreRejection("unsupported", "Codex ACP requires qualified exact resume support")
+  return connect(
+    command,
+    cwd,
+    client,
+    signal,
+    {
+      sessionId,
+      exact: true,
+      resumeOnly: true,
+      qualify: ({ agentInfo, agentCapabilities }) => {
+        if (!qualifiedAdapter(agentInfo) || !agentCapabilities?.sessionCapabilities?.resume)
+          throw new RestoreRejection("unsupported", "Codex ACP requires qualified exact resume support")
+      },
+      resumeRejection: (cause) => {
+        if (!(cause instanceof Error) || !("code" in cause) || cause.code !== -32600 || !("data" in cause)) return
+        const writer = decodeActiveWriter(cause.data)
+        if (writer._tag === "Some" && writer.value.threadId === sessionId)
+          return new RestoreRejection("busy", "The original Codex thread writer is still active")
+      },
     },
-    resumeRejection: (cause) => {
-      if (!(cause instanceof Error) || !("code" in cause) || cause.code !== -32600 || !("data" in cause)) return
-      const writer = decodeActiveWriter(cause.data)
-      if (writer._tag === "Some" && writer.value.threadId === sessionId)
-        return new RestoreRejection("busy", "The original Codex thread writer is still active")
-    },
-  })
+    env,
+  )
 }

@@ -55,6 +55,8 @@ export const openExisting = Effect.fn("SessionAcp.openExisting")(function* (inpu
 
   return yield* opens.withLock(key)(
     Effect.gen(function* () {
+      if (!(input.backend.verifyRead || input.backend.connectExisting))
+        return yield* Effect.fail(new RestoreRejection("unsupported", "No qualified external-session opener"))
       const existing = yield* find
       if (existing) return { ...existing, target }
       yield* Effect.tryPromise({

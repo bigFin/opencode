@@ -22,9 +22,10 @@ export async function verifyExistingBinding(
   signal.throwIfAborted()
   if (binding.backendID !== backend.id || !binding.sessionId.trim() || !binding.sessionId.isWellFormed())
     throw new RestoreRejection("refused", "Invalid exact ACP binding")
-  if (backend.verifyRead) {
+  const verifyRead = backend.verifyRead
+  if (verifyRead) {
     if (modelID !== undefined) throw new RestoreRejection("unsupported", "A read cannot select a model")
-    await backend.verifyRead(binding.cwd, signal, binding.sessionId)
+    await verifyRead.call(backend, binding.cwd, signal, binding.sessionId)
     signal.throwIfAborted()
     return
   }

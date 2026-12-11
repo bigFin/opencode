@@ -20,13 +20,19 @@ type Resume = { sessionId: string; legacy?: boolean } & (
 
 const CLOSE_TIMEOUT_MS = 2_000
 
-export function launchAcpProcess(command: readonly [string, ...string[]], cwd: string, signal: AbortSignal) {
+export function launchAcpProcess(
+  command: readonly [string, ...string[]],
+  cwd: string,
+  signal: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+) {
   signal.throwIfAborted()
   const child = spawn(command[0], command.slice(1), {
     cwd,
     stdio: ["pipe", "pipe", "ignore"],
     detached: process.platform !== "win32",
     windowsHide: true,
+    ...(env !== undefined ? { env } : {}),
   })
   const exited = Promise.withResolvers<never>()
   const reaped = new Promise<void>((resolve) => child.once("close", () => resolve()))
@@ -84,9 +90,10 @@ async function start(
   cwd: string,
   signal: AbortSignal,
   maxMessageBytes: number,
+  env?: NodeJS.ProcessEnv,
 ) {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
-  const { child, rpc, close, reaped, detach } = launchAcpProcess(command, cwd, signal)
+  const { child, rpc, close, reaped, detach } = launchAcpProcess(command, cwd, signal, env)
   const stdout = new ReadableStream<Uint8Array>({
     start(controller) {
       child.stdout.on("data", (chunk: Buffer) => controller.enqueue(chunk))
@@ -178,12 +185,14 @@ export async function connect(
   client: Client,
   signal: AbortSignal,
   resume?: Resume,
+  env?: NodeJS.ProcessEnv,
 ) {
   const { stream, ClientSideConnection, rpc, close, reaped, detach } = await start(
     command,
     cwd,
     signal,
     16 * 1024 * 1024,
+    env,
   )
   let promptWritten: (() => void) | undefined
   let policyChanged = false

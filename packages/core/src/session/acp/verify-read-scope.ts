@@ -63,6 +63,7 @@ export async function verifyReadScope(
   sessionId: string,
   signal: AbortSignal,
   gateway?: { readonly providerID: string },
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   if (
     !sessionId ||
@@ -93,6 +94,7 @@ export async function verifyReadScope(
     command,
     cwd,
     signal,
+    env,
     failed: refused,
     uniqueFields: true,
     initialize: { protocolVersion: 1, clientCapabilities: { _meta: { codexSessionReadScope: capability } } },

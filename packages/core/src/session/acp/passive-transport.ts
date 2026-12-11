@@ -55,6 +55,7 @@ export async function passiveExchange(input: {
   command: readonly [string, ...string[]]
   cwd: string
   signal: AbortSignal
+  env?: NodeJS.ProcessEnv
   failed: () => Error
   uniqueFields?: true
   initialize: object
@@ -64,7 +65,7 @@ export async function passiveExchange(input: {
   const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(10_000)])
   const process = (() => {
     try {
-      return launchAcpProcess(input.command, input.cwd, deadline)
+      return launchAcpProcess(input.command, input.cwd, deadline, input.env)
     } catch {
       throw failed()
     }

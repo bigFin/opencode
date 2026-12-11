@@ -19,7 +19,7 @@ import { serveRoutes } from "./fixture/routes"
 const endpoint = "/api/experimental/external-session"
 const externalSessionID = "Opaque:Case/001 "
 const test = process.platform === "win32" ? it.live.skip : it.live
-test("does not resume to open Codex wrappers; reuses a scoped binding and keeps writer refusal on the writer connector", () =>
+test("does not open Codex wrappers with a listing launcher, and maps writer refusal only on the writer connector", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     const executable = path.join(tmp.path, "codex-launcher")
@@ -121,8 +121,8 @@ test("does not resume to open Codex wrappers; reuses a scoped binding and keeps 
           seeded.id,
         ])
         expect(yield* call("on", { externalSessionID })).toMatchObject({
-          status: 200,
-          body: { data: { sessionID: seeded.id, externalSessionID, readOnly: true } },
+          status: 409,
+          body: { reason: "unsupported" },
         })
         expect(yield* call("on", { externalSessionID: externalSessionID.trim() })).toMatchObject({
           status: 409,
@@ -142,6 +142,7 @@ test("does not resume to open Codex wrappers; reuses a scoped binding and keeps 
           yield* Effect.promise(() => Bun.write(path.join(directory, "codex-mode"), mode))
           const result = yield* Effect.tryPromise(async (signal) => {
             const peer = await connectExistingCodexWriter(
+              [executable],
               directory,
               {
                 requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
@@ -149,6 +150,7 @@ test("does not resume to open Codex wrappers; reuses a scoped binding and keeps 
               },
               signal,
               externalSessionID,
+              {},
             )
             await peer.close()
             return peer.sessionId

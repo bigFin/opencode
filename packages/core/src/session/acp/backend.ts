@@ -35,6 +35,7 @@ export interface ExistingDescriptor {
   readonly connectExisting?: ConnectExisting
   // Trusted read-only verification must prove the exact binding for this
   // Location. A protocol's ability to read an ID is not proof of membership.
+  // A getter can expose it only while the operator configuration is valid.
   readonly verifyRead?: (cwd: string, signal: AbortSignal, sessionId: string) => Promise<void>
   // Optional non-spawning availability check. Negotiated qualification still happens on open.
   readonly existingAvailable?: () => boolean
@@ -42,7 +43,11 @@ export interface ExistingDescriptor {
   readonly listing?: (cwd: string) => ListCommand | undefined
   // Code-only qualification. Read the current launcher/config revision without
   // starting a peer; verify the evidence from the exact peer used to dispatch.
-  readonly firstSendPolicy?: (cwd: string) =>
+  // With cachedOnly, an executable digest cache miss must fail qualification.
+  readonly firstSendPolicy?: (
+    cwd: string,
+    options?: { readonly cachedOnly?: true },
+  ) =>
     | {
         readonly policy: typeof HarnessPolicy.Type
         // Capture the qualified launcher/config for this revision. Use only
@@ -116,7 +121,7 @@ export const layer = (backends: readonly Registered[] = builtins) => {
             )
             return yield* Effect.filter(backends, (backend) => {
               if (
-                !(backend.verifyRead || backend.connectExisting || backend.listing) ||
+                !(backend.listing || backend.connectExisting || backend.verifyRead) ||
                 !available.has(backend.providerID) ||
                 backend.existingAvailable?.() === false
               )

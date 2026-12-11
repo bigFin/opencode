@@ -82,7 +82,8 @@ test(
         firstSendFlag: "codex_acp_first_send",
         firstSendPolicy: () => ({
           policy,
-          connectExisting: connectExistingCodexWriter,
+          connectExisting: (cwd, client, signal, id) =>
+            connectExistingCodexWriter([launch], cwd, client, signal, id, {}),
           verify: () => false, // This fixture can demonstrate writer refusal but can never send.
         }),
       } satisfies AcpBackend.ExistingDescriptor & { readonly restoreOnly: true }

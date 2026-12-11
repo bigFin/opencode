@@ -107,9 +107,9 @@ const decodePolicy = Schema.decodeUnknownOption(HarnessPolicy)
 const sameIdentity = (left: typeof HarnessPolicyIdentity.Type, right: typeof HarnessPolicyIdentity.Type) =>
   left.id === right.id && left.revision === right.revision
 
-function qualification(backend: AcpBackend.ExistingDescriptor, directory: string) {
+function qualification(backend: AcpBackend.ExistingDescriptor, directory: string, cachedOnly?: true) {
   try {
-    const current = backend.firstSendPolicy?.(directory)
+    const current = backend.firstSendPolicy?.(directory, { cachedOnly })
     if (!current || typeof current.verify !== "function" || typeof current.connectExisting !== "function") return
     const policy = decodePolicy(current.policy, { onExcessProperty: "error" })
     if (Option.isNone(policy)) return
@@ -303,8 +303,8 @@ export const makeFirstSend = Effect.gen(function* () {
       )
         return yield* new FirstSendError({ reason: "invalid-review" })
       const binding = yield* selected(draft)
-      const reviewedPolicy = () => {
-        const current = qualification(binding.backend, draft.directory)
+      const reviewedPolicy = (cachedOnly?: true) => {
+        const current = qualification(binding.backend, draft.directory, cachedOnly)
         if (
           current &&
           sameIdentity(current.policy, draft.policy) &&
@@ -378,8 +378,8 @@ export const makeFirstSend = Effect.gen(function* () {
               if ((yield* approved(draft.adapterID)) !== binding.backend)
                 return yield* new FirstSendError({ reason: "unavailable" })
               const guard = resumePolicy.get(peer)
-              const checkPolicy = () => {
-                if (!reviewedPolicy()) return "policy-changed" as const
+              const checkPolicy = (cachedOnly?: true) => {
+                if (!reviewedPolicy(cachedOnly)) return "policy-changed" as const
                 const evidence = guard?.evidence()
                 try {
                   if (evidence && launch.verify(evidence) === true) return
@@ -392,14 +392,14 @@ export const makeFirstSend = Effect.gen(function* () {
               if (refusal) return yield* new FirstSendError({ reason: refusal })
               // Check before the durable mark and again at the SDK frame
               // writer. Once marked, even a blocked write stays uncertain.
-              guard?.arm(() => checkPolicy() === undefined)
+              guard?.arm(() => checkPolicy(true) === undefined)
               const marked = yield* db.$client
                 .withTransaction(
                   Effect.gen(function* () {
                     // Read the clock after acquiring SQLite's writer lock.
                     const time = yield* Clock.currentTimeMillis
                     if (time >= started + RESERVATION_MS) return false
-                    const refusal = checkPolicy()
+                    const refusal = checkPolicy(true)
                     if (refusal) return refusal
                     return Boolean(yield* update(binding, reservation, attempted, time))
                   }),
