@@ -14,10 +14,10 @@ const LegacyModes = Schema.Struct({
 })
 const decodeModes = Schema.decodeUnknownOption(LegacyModes)
 
-// agy's Plan mode is native `plan`; every other OpenCode agent runs in `default`, so leaving Plan clears its rules.
+// agy's Plan mode is native `plan` for `plan` and read-only agents; writable agents run in `default` so leaving Plan clears its rules.
 const PLAN_MODE = "plan"
 const DEFAULT_MODE = "default"
-const nativeMode = (agent: Agent.ID) => (agent === "plan" ? PLAN_MODE : DEFAULT_MODE)
+const nativeMode = (agent: Agent.ID, readOnly?: boolean) => (agent === "plan" || readOnly ? PLAN_MODE : DEFAULT_MODE)
 const offersBothModes = (modes: readonly string[]) => modes.includes(PLAN_MODE) && modes.includes(DEFAULT_MODE)
 
 function choices(option: SessionConfigOption | undefined) {
@@ -62,8 +62,8 @@ export async function connectAntigravity(...args: Parameters<typeof connect>) {
       legacy,
       ...(configMode || legacyMode
         ? {
-            selectAgent: async (agent: Agent.ID) => {
-              const mode = nativeMode(agent)
+            selectAgent: async (agent: Agent.ID, options?: { readonly readOnly?: boolean }) => {
+              const mode = nativeMode(agent, options?.readOnly)
               if (configMode) {
                 const selected = await peer.setConfig(configMode.id, mode)
                 const current = selected.configOptions.find((entry) => entry.id === configMode.id)

@@ -908,7 +908,7 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.effect("allows ACP models across create, override, inheritance (including variant), and continuation", () =>
+  it.effect("allows explicit and configured ACP models but rejects implicit ACP inheritance", () =>
     Effect.scoped(
       tmpdirScoped().pipe(
         Effect.flatMap((dir) =>
@@ -991,16 +991,15 @@ describe("SubagentTool", () => {
             if (overridden.status !== "completed") return
             expect((yield* sessions.get(outputSessionID(overridden.metadata))).model).toMatchObject(acpModel)
 
-            // 3. Inherited ACP model from an ACP parent preserves both model and variant when agent.model is unset.
+            // A model-less profile cannot silently inherit an ACP parent's model.
             const acpParent = yield* sessions.create({ location, model: acpModel })
             const inherited = yield* invoke(acpParent.id, "call-acp-inherited", {
               agent: "inherit-subagent",
               description: "acp inherited",
               prompt: "work",
             })
-            expect(inherited.status).toBe("completed")
-            if (inherited.status !== "completed") return
-            expect((yield* sessions.get(outputSessionID(inherited.metadata))).model).toMatchObject(acpModel)
+            expect(inherited.status).toBe("error")
+            expect(JSON.stringify(inherited)).toContain("cannot inherit ACP from parent session")
 
             // 4. Native model override under the same provider ID is also allowed.
             const allowed = yield* invoke(acpParent.id, "call-native-override", {

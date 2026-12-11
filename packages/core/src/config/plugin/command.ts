@@ -13,6 +13,7 @@ import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { SubagentModel } from "../../session/subagent-model.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigMarkdown } from "../markdown.js"
@@ -38,6 +39,7 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const subagents = yield* SubagentJob.Service
+    const requiresExplicitModel = yield* SubagentModel.inheritanceGuard
     const load = Effect.fn("ConfigCommandPlugin.load")(function* () {
       return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
     })
@@ -75,6 +77,11 @@ export const Plugin = define({
                 if (subagent ?? commandAgent?.mode === "subagent") {
                   const parent = yield* sessions.get(input.sessionID)
                   const selected = yield* agents.select(agent ?? parent.agent)
+                  if (yield* requiresExplicitModel(model ?? selected.info?.model, parent.model))
+                    return yield* new Command.ExecutionError({
+                      command: name,
+                      message: SubagentModel.explicitModelRequired,
+                    })
                   const child = yield* sessions.create({
                     parentID: parent.id,
                     title: command.description ?? name,

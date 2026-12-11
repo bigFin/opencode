@@ -64,6 +64,7 @@ import { Session } from "./session.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
+import { SubagentModel } from "./session/subagent-model.js"
 import { SessionInboxTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
@@ -308,6 +309,9 @@ const layer = Layer.effect(
             : yield* Model.resolveRef(models, model).pipe(
                 Effect.mapError((error) => new InvalidError({ reason: error.reason })),
               )
+        const requiresExplicitModel = yield* SubagentModel.inheritanceGuard
+        if (yield* requiresExplicitModel(resolved ?? agent.model, owner.model))
+          return yield* new InvalidError({ reason: SubagentModel.explicitModelRequired })
         const permission = yield* Permission.Service
         yield* permission
           .assert({

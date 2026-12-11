@@ -65,7 +65,7 @@ describe("ACP history handoff", () => {
     expect(inactive).toContain("your own subagents")
     const shell = runtimeInstructions({ bridgeName: "opencode-12345678", bridgeTools: tools, routingOffered: true })
     expect(shell).not.toContain("shell commands")
-    expect(shell).not.toContain("your own subagents")
+    expect(shell).toContain("your own subagents")
     expect(shell).toContain("call the `question` tool")
     const partial = runtimeInstructions({
       bridgeName: "opencode-12345678",

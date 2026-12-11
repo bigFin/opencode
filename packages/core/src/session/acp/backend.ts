@@ -17,7 +17,7 @@ export type Peer = Omit<Awaited<ReturnType<typeof connect>>, "session" | "setCon
   readonly legacy?: boolean
   readonly select?: (id: string) => Promise<void>
   // Only peers that can mirror the OpenCode agent's mode implement this.
-  readonly selectAgent?: (agent: Agent.ID) => Promise<void>
+  readonly selectAgent?: (agent: Agent.ID, options?: { readonly readOnly?: boolean }) => Promise<void>
 }
 
 export type Account = {

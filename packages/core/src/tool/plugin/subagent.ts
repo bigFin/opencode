@@ -13,11 +13,12 @@ import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { SubagentModel } from "../../session/subagent-model.js"
 
 export const name = "subagent"
 
 /** Builds the agent list shown in the subagent tool's description. */
-export const availableSubagents = (agents: ReadonlyArray<Agent.Info>, selected: Agent.Info) => {
+export const availableSubagents = (agents: ReadonlyArray<Agent.Info>, selected: Agent.Info, explicitModel = false) => {
   const available = agents
     .filter(
       (agent) =>
@@ -29,9 +30,10 @@ export const availableSubagents = (agents: ReadonlyArray<Agent.Info>, selected: 
   if (available.length === 0) return undefined
   return [
     "Available subagents:",
-    ...available.map(
-      (agent) => `- ${agent.id}: ${agent.description ?? "This subagent should only be called when explicitly requested."}`,
-    ),
+    ...available.map((agent) => {
+      const description = agent.description ?? "This subagent should only be called when explicitly requested."
+      return `- ${agent.id}: ${description}${explicitModel && agent.model === undefined ? " (requires explicit model)" : ""}`
+    }),
   ].join("\n")
 }
 
@@ -85,6 +87,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
+    const requiresExplicitModel = yield* SubagentModel.inheritanceGuard
 
     const resolveModel = (input: string) => resolveModelRef(models, input)
 
@@ -143,6 +146,8 @@ export const Plugin = {
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              if (existing === undefined && (yield* requiresExplicitModel(override ?? agent.model, parent.model)))
+                return yield* new ToolFailure({ message: SubagentModel.explicitModelRequired })
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {

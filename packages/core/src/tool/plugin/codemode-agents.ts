@@ -20,6 +20,7 @@ import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
+import { SubagentModel } from "../../session/subagent-model.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SessionStopTree } from "../../session/stop-tree.js"
 import { toSessionError } from "../../session/to-session-error.js"
@@ -65,6 +66,7 @@ export const Plugin = {
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
     const repl = yield* CodeModeRepl.Service
+    const requiresExplicitModel = yield* SubagentModel.inheritanceGuard
     const pluginScope = yield* Effect.scope
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
@@ -187,9 +189,10 @@ export const Plugin = {
           save: [info.id],
           ...Permission.invocation(execution),
         })
-        const model =
-          input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
-        return { parent, info, model }
+        const selected = input.model === undefined ? info.model : yield* resolveModelRef(models, input.model)
+        if (yield* requiresExplicitModel(selected, parent.model))
+          return yield* fail(SubagentModel.explicitModelRequired)
+        return { parent, info, model: selected ?? parent.model }
       })
 
     // Creates the child and wakes it, then returns the handle a resumed wait reconnects to.

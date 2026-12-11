@@ -100,8 +100,8 @@ The plugin skips registration where opencode cannot start local processes
 - Antigravity turns never enter opencode's LLM tool loop and are never wrapped as an
   AI SDK language model or an OpenAI-compatible endpoint.
 - An ACP turn runs on a local session (including top-level interactive sessions, explicit
-  `opencode run -m antigravity/...`, and subagent child sessions that inherit or explicitly select
-  an ACP model), for a newly promoted user prompt or synthetic
+  `opencode run -m antigravity/...`, and child sessions with an explicitly selected or
+  agent-configured ACP model), for a newly promoted user prompt or synthetic
   item stored with `wake: true`: its producer marked it as a result and did not pass `resume: false`.
   These include a background shell's completion, a Code Mode, image or video job's notice, a
   subagent's report, restart recovery's job notice, and synthetic input posted through the HTTP API.
@@ -124,7 +124,8 @@ The plugin skips registration where opencode cannot start local processes
   go out when the ACP conversation starts or is rebuilt. A bare leading slash
   command that agy advertised keeps its original prompt blocks.
 - When agy offers both `plan` and `default`, OpenCode selects `plan` for its Plan
-  agent and `default` for Build and custom agents. It uses agy's advertised mode
+  agent and agents whose effective permission policy denies all edits. It selects
+  `default` for other agents. It uses agy's advertised mode
   config option, or the legacy mode method when only legacy modes support both
   values. The current OpenCode selection applies before user prompts and background
   results, including after resume. OpenCode still evaluates permissions with its
@@ -184,8 +185,9 @@ tool calls while an interactive ACP prompt is active.
   ordinary prompt.
 - The bridge also offers OpenCode's `shell`, always as a direct tool with
   `background` and `timeout`, and `subagent` whenever the session has not
-  reached `experimental.subagent_depth` (default `1`). Subagents can inherit the
-  parent's ACP model and variant or explicitly select an ACP or non-ACP model. A
+  reached `experimental.subagent_depth` (default `1`). A new child of an ACP
+  parent needs an explicit model or an agent with a configured model. A follow-up
+  can reuse the child's model, including its variant. A
   background command's completion and a subagent's report start the parent
   agent's next turn. Both descriptions say that only OpenCode's tools report
   back to the session.
@@ -207,8 +209,10 @@ tool calls while an interactive ACP prompt is active.
   its own tools and calls them as `mcp_<bridge>_<tool>`. When agy
   advertises `systemPrompt.append` and HTTP MCP, session setup appends a rule to
   its system prompt: run commands with OpenCode's `shell`, use `background: true`
-  for long ones, delegate with OpenCode's `subagent`, and don't use `run_command`
-  or `invoke_subagent`, whose work OpenCode can't show, stop or recover. The rule
+  for long ones, and don't use `run_command`, whose work OpenCode can't show, stop
+  or recover. When OpenCode's `subagent` tool is offered, the prompt explains when
+  to use it (including `sessionID` follow-ups and OpenCode UI tracking/recovery)
+  while still allowing `invoke_subagent` with the visibility trade-off noted. The rule
   goes out on `session/resume` too, where agy also applies it, and it names the
   tools, never a bridge instance, so a resume with a new bridge keeps it true.
 - Once the rule went out with a bridge the agent was offered, and the agent has
@@ -370,8 +374,10 @@ results, remote ACP session IDs, raw peer errors, or credentials.
 
 - OpenCode's built-in file tools are not forwarded to the agent; the agent uses its
   own harness for those operations, and reaches OpenCode's `shell` and `subagent`
-  only through the bridge. Its own `invoke_subagent` asks no permission, so only
-  the system prompt rule steers delegation. Portable user/project instructions (`AGENTS.md`,
+  only through the bridge. Its own `invoke_subagent` asks no permission and
+  remains available when an Antigravity-native subagent fits better; the system
+  prompt explains OpenCode's `subagent` capabilities and visibility trade-offs
+  instead of forbidding `invoke_subagent`. Portable user/project instructions (`AGENTS.md`,
   `CLAUDE.md`, configured references, API instruction entries, and selected agent prompt)
   and an ACP skills catalog (with `SKILL.md` file paths for on-demand reading) are
   injected when starting or rebuilding an ACP session (including after compaction).

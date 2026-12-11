@@ -114,6 +114,9 @@ test("switches providers through the session API and preserves ACP context", () 
                 command: [process.execPath, path.join(import.meta.dir, "fixture", "acp-mcp-server.ts")],
               },
             },
+            commands: {
+              "acp-inherit": { template: "implicit ACP child", agent: "acp-inherited", subagent: true },
+            },
             agents: {
               "acp-custom": { mode: "primary", system: "ACP_CUSTOM_AGENT_BODY" },
               "acp-no-child": {
@@ -121,7 +124,10 @@ test("switches providers through the session API and preserves ACP context", () 
                 permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
               },
               "acp-child": { mode: "subagent", model: "regular/ordinary" },
-              "acp-inherited": { mode: "subagent" },
+              "acp-inherited": {
+                mode: "subagent",
+                permissions: [{ action: "edit", resource: "*", effect: "deny" }],
+              },
               "acp-model": { mode: "subagent", model: "antigravity/gemini-one" },
               "acp-native-override": { mode: "subagent", model: `${fixedAgent.providerID}/native-override` },
             },
@@ -184,7 +190,7 @@ test("switches providers through the session API and preserves ACP context", () 
           .map((model) => String(model.id))
           .sort(),
       ).toEqual(["gemini-4-neon", "gemini-4-neon-xhigh", "gemini-one", "gemini-two", "gemini-unavailable", "new-model"])
-      const neon = models.find((model) => model.id === "gemini-4-neon")
+      const neon = models.find((model) => model.providerID === "antigravity" && model.id === "gemini-4-neon")
       expect(neon).toMatchObject({ modelID: "gemini-4-neon-high", variants: [{ id: "low" }, { id: "high" }], cost: [] })
       expect(neon?.limit).toEqual({ context: 524288, output: 0 })
       expect(models.find((model) => model.id === "new-model")).toMatchObject({
@@ -1015,6 +1021,7 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(reply(listedSubagents)).toContain("- acp-child:")
       expect(reply(listedSubagents)).toContain("- acp-native-override:")
       expect(reply(listedSubagents)).toContain("- acp-inherited:")
+      expect(reply(listedSubagents)).toContain("(requires explicit model)")
       expect(reply(listedSubagents)).toContain("- acp-model:")
       const listedText = reply(listedSubagents)
       const listedTools = JSON.parse(listedText.slice(listedText.lastIndexOf("bridge-tools:") + "bridge-tools:".length))
@@ -1223,38 +1230,58 @@ test("switches providers through the session API and preserves ACP context", () 
         })}`,
       })
       yield* workWait()
-      const inheritedStart = (yield* workMessages()).findLast((item) => item.type === "assistant")
-      if (!inheritedStart) throw new Error("No inherited ACP child start reply")
-      expect(reply(inheritedStart)).toContain("sessionID")
-      const inheritedReport = yield* transcript(workNative.sessionId).pipe(
+      const refused = (yield* workMessages()).findLast((item) => item.type === "assistant")
+      if (!refused) throw new Error("No implicit ACP inheritance reply")
+      expect(reply(refused)).toContain("cannot inherit ACP from parent session")
+      expect(yield* call<{ id: string }[]>(`/api/session?parentID=${work.id}`)).toHaveLength(
+        childrenBeforeAcpSubagents.length,
+      )
+
+      yield* Effect.promise(() => Bun.write(modeFixture, "config"))
+      yield* call(`${workRoot}/prompt`, {
+        text: `bridge case:${JSON.stringify({
+          tool: "subagent",
+          arguments: {
+            agent: "acp-inherited",
+            model: "antigravity/gemini-two",
+            description: "Explicit cross-model ACP child",
+            prompt: "inspect bridged subagents",
+          },
+        })}`,
+      })
+      yield* workWait()
+      const explicitReport = yield* transcript(workNative.sessionId).pipe(
         Effect.flatMap((items) =>
           items.some((item) => item.startsWith("Background work you started") && item.includes("bridge-tools:"))
             ? Effect.succeed(items)
-            : Effect.fail("waiting for inherited ACP child report"),
+            : Effect.fail("waiting for explicit ACP child report"),
         ),
         Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 100 }),
       )
-      const inheritedChildren = yield* call<{ id: string; model?: { providerID: string; id: string } }[]>(
+      const explicitChildren = yield* call<{ id: string; model?: { providerID: string; id: string } }[]>(
         `/api/session?parentID=${work.id}`,
       )
-      const inheritedChild = inheritedChildren.find(
+      const explicitChild = explicitChildren.find(
         (child) => !childrenBeforeAcpSubagents.some((before) => before.id === child.id),
       )
-      if (!inheritedChild) throw new Error("No inherited ACP child session found")
-      expect(inheritedChild.model).toMatchObject({ providerID: "antigravity", id: "gemini-one" })
-      const inheritedChildReply = (
-        yield* call<SessionMessage.Info[]>(`/api/session/${inheritedChild.id}/message?order=asc&limit=200`)
-      ).findLast((item) => item.type === "assistant")
-      if (!inheritedChildReply) throw new Error("No inherited ACP child assistant reply")
+      if (!explicitChild) throw new Error("No explicit ACP child session found")
+      expect(explicitChild.model).toMatchObject({ providerID: "antigravity", id: "gemini-two" })
+      const explicitMessages = yield* call<SessionMessage.Info[]>(
+        `/api/session/${explicitChild.id}/message?order=asc&limit=200`,
+      )
+      const explicitChildReply = explicitMessages.findLast((item) => item.type === "assistant")
+      if (!explicitChildReply) throw new Error("No explicit ACP child assistant reply")
+      expect((yield* readPeer(peerOf(explicitMessages))).promptModes).toEqual(["plan"])
+      yield* Effect.promise(() => fs.unlink(modeFixture))
       // At default subagent_depth=1, the ACP child session must not be offered the subagent tool.
       const childBridgeTools = JSON.parse(
-        reply(inheritedChildReply).slice(reply(inheritedChildReply).lastIndexOf("bridge-tools:") + "bridge-tools:".length),
+        reply(explicitChildReply).slice(reply(explicitChildReply).lastIndexOf("bridge-tools:") + "bridge-tools:".length),
       ).result.tools as { name: string }[]
       expect(childBridgeTools.some((tool) => tool.name === "shell")).toBe(true)
       expect(childBridgeTools.some((tool) => tool.name === "subagent")).toBe(false)
       expect(
-        inheritedReport.findLast((item) => item.startsWith("Background work you started") && item.includes("bridge-tools:")),
-      ).toContain("gemini-one:")
+        explicitReport.findLast((item) => item.startsWith("Background work you started") && item.includes("bridge-tools:")),
+      ).toContain("gemini-two:")
 
       yield* call(`${workRoot}/prompt`, {
         text: `bridge case:${JSON.stringify({
@@ -1277,6 +1304,36 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(yield* call<{ id: string }[]>(`/api/session?parentID=${work.id}`)).toHaveLength(
         childrenBeforeAcpSubagents.length + 2,
       )
+
+      const implicitCommand = yield* Effect.promise(() =>
+        server.fetch(new URL(`${workRoot}/command`, "http://opencode.local"), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "acp-inherit", text: "" }),
+        }),
+      )
+      expect(implicitCommand.ok).toBe(false)
+      expect(yield* Effect.promise(() => implicitCommand.text())).toContain("cannot inherit ACP from parent session")
+
+      const automationOwner = yield* call<{ id: string }>("/api/session", {
+        location: { directory: tmp.path },
+        model: { providerID: "regular", id: "ordinary" },
+        permissions: [{ action: "subagent", resource: "*", effect: "allow" }],
+      })
+      const automation = yield* call<{ id: string }>("/api/experimental/automation", {
+        sessionID: automationOwner.id,
+        name: "Implicit ACP inheritance after model switch",
+        trigger: { type: "every", every: "1 hour" },
+        action: { type: "prompt", prompt: "automation task", to: { subagent: "acp-inherited" } },
+      })
+      yield* call(`/api/session/${automationOwner.id}/model`, { model: { providerID: "antigravity", id: "gemini-one" } })
+      const automationRun = yield* call<{ lastOutcome?: string; lastOutput?: string }>(
+        `/api/experimental/automation/${automation.id}/run`,
+        {},
+      )
+      expect(automationRun.lastOutcome).toBe("failed")
+      expect(automationRun.lastOutput).toContain("cannot inherit ACP from parent session")
+      expect(yield* call<{ id: string }[]>(`/api/session?parentID=${automationOwner.id}`)).toHaveLength(0)
 
       for (const mode of ["allow", "once", "reject", "deny"] as const) {
         const guardedShell = yield* call<{ id: string }>("/api/session", {
