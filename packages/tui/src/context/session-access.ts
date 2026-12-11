@@ -20,12 +20,14 @@ const ordinaryRef = "#/components/schemas/Session.Info"
 const sessionPath = "/api/session/{sessionID}"
 const restorePath = "/api/experimental/external-session"
 
+export type ApprovalEndpoints = "complete" | "partial"
+
 type Projection = {
   kind: "marked" | "legacy" | "incompatible" | "unknown"
   restore: boolean
   firstSend?: true
   send?: true
-  approvals?: true
+  approvalEndpoints?: ApprovalEndpoints
 }
 
 function property(value: unknown, key: string): unknown {
@@ -85,17 +87,25 @@ export function classifySessionProjection(document: unknown): Projection {
           `experimental.externalSession.${operation}${name}`,
       )
     const send = supports("send", "send")
+    const approvalRoutes = ["Pending", "Reply"].map((name) => ({
+      name,
+      path: `${restorePath}/send-approval-${name.toLowerCase()}`,
+    }))
+    const approvalEndpoints = approvalRoutes.some(({ path }) => Object.hasOwn(paths, path))
+      ? send &&
+        approvalRoutes.every(
+          ({ name, path }) =>
+            at(paths, path, "post", "operationId") === `experimental.externalSession.sendApproval${name}`,
+        )
+        ? "complete"
+        : "partial"
+      : undefined
     return {
       kind: "marked",
       restore: isRecord(at(paths, restorePath, "get")) && isRecord(at(paths, `${restorePath}/open`, "post")),
       ...(supports("first-send", "firstSend") && { firstSend: true }),
       ...(send && { send: true }),
-      ...(send &&
-        ["Pending", "Reply"].every(
-          (name) =>
-            at(paths, `${restorePath}/send-approval-${name.toLowerCase()}`, "post", "operationId") ===
-            `experimental.externalSession.sendApproval${name}`,
-        ) && { approvals: true }),
+      ...(approvalEndpoints && { approvalEndpoints }),
     }
   }
 
@@ -235,9 +245,9 @@ export function createSessionAccess(input: {
       const value = projection()
       return !!value?.result.send && sameOrigin(value.server)
     },
-    approvalsSupported: () => {
+    approvalEndpoints: () => {
       const value = projection()
-      return !!value?.result.approvals && sameOrigin(value.server)
+      if (value && sameOrigin(value.server)) return value.result.approvalEndpoints
     },
     retry() {
       const capability = projection()

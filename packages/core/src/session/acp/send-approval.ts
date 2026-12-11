@@ -20,8 +20,10 @@ function commandRequest(request: Request, sessionID: string) {
   const prototype = Object.getPrototypeOf(raw)
   if (prototype !== Object.prototype && prototype !== null) return
   const input = raw as Record<string, unknown>
+  const rejectEffect = input.rejectEffect
   if (
     input.kind !== "command" ||
+    (rejectEffect !== "decline" && rejectEffect !== "cancel") ||
     !validApprovalText(input.command, 4096, true) ||
     !validApprovalText(input.cwd, 4096, true) ||
     !path.isAbsolute(input.cwd) ||
@@ -40,6 +42,7 @@ function commandRequest(request: Request, sessionID: string) {
   return {
     details: {
       kind: "command" as const,
+      rejectEffect: rejectEffect as "decline" | "cancel",
       command: input.command,
       cwd: input.cwd,
       ...(typeof input.reason === "string" && { reason: input.reason }),

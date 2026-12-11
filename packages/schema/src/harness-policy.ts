@@ -1,5 +1,7 @@
 import { Schema } from "effect"
 
+export const REJECT_EFFECT_APPROVAL_MODE = "reject-effect-v1"
+
 const identity = {
   id: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u)),
   revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),

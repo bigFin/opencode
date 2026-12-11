@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { accessSync, constants, readFileSync, realpathSync, statSync, type Stats } from "node:fs"
 import path from "node:path"
 import { connect } from "#acp-connection"
+import { REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { Provider } from "@opencode/schema/provider"
 import type { AcpBackend } from "./backend.js"
 import { RestoreRejection } from "./restore-rejection.js"
@@ -85,12 +86,12 @@ const id = Provider.ID.make("codex-acp")
 const disclosures = {
   "codex-read-only-v1":
     "Codex runs tools under this server’s Codex policy (read-only sandbox, on-request approval with user reviewer, goals disabled). Some tools can run without asking here. If Codex requests approval, OpenCode cancels it.",
-  "codex-read-only-approvals-v1":
-    "Codex runs tools under this server’s Codex policy (read-only sandbox, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Some read-only tools run without asking. Qualified command escalations ask Allow once or Deny; unqualified approvals are refused, and Deny does not undo prior work.",
+  "codex-read-only-approvals-v2":
+    "Codex runs tools under this server’s Codex policy (read-only sandbox, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Some read-only tools run without asking. Qualified command escalations ask Allow once or Deny (denying may stop the turn depending on Codex); this approval grants no future permission, unqualified approvals are refused, and denying does not undo prior work.",
   "codex-workspace-write-v1":
     "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits and permitted tools can run without asking here. If Codex requests approval, OpenCode cancels it.",
-  "codex-workspace-write-approvals-v1":
-    "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits run without asking; qualified command escalations ask Allow once or Deny (unqualified approvals are refused, and Deny does not undo prior work).",
+  "codex-workspace-write-approvals-v2":
+    "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits run without asking; qualified command escalations ask Allow once or Deny (denying may stop the turn depending on Codex); this approval grants no future permission, unqualified approvals are refused, and denying does not undo prior work.",
 } as const
 
 export function codexOperatorApprovals() {
@@ -162,8 +163,8 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
     if (policyName !== "read-only" && policyName !== "workspace-write") return
     const ceiling = codexOperatorApprovals()
     if (ceiling === undefined) return
-    const interactiveApprovals = ceiling && options?.interactiveApprovals === true
-    const policyID = `codex-${policyName}${interactiveApprovals ? "-approvals" : ""}-v1` as const
+    const approvalMode = ceiling && options?.interactiveApprovals === true ? REJECT_EFFECT_APPROVAL_MODE : undefined
+    const policyID = `codex-${policyName}${approvalMode ? "-approvals-v2" : "-v1"}` as const
     const restore = scopedRestore()
     if (!restore) return
     try {
@@ -187,7 +188,7 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
         JSON.stringify([
           policyID,
           policyName,
-          interactiveApprovals,
+          approvalMode ?? false,
           writer.path,
           writerHash,
           restore.binary.path,
@@ -204,11 +205,11 @@ export const codexBackend: AcpBackend.ExistingDescriptor & { readonly restoreOnl
         restore.profile,
         "--policy",
         policyName,
-        ...(interactiveApprovals ? ["--interactive-approvals"] : []),
+        ...(approvalMode ? ["--interactive-approvals-v2"] : []),
       ] as const
       return {
         policy: { id: policyID, disclosure: disclosures[policyID], revision },
-        ...(interactiveApprovals && { interactiveApprovals: true as const }),
+        ...(approvalMode && { approvalMode }),
         connectExisting: (cwd, client, signal, sessionId) =>
           connectExistingCodexWriter(command, cwd, client, signal, sessionId, {}),
         verify: (evidence) => evidence.mode === policyName,

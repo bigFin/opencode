@@ -4,8 +4,10 @@ import {
   type ExperimentalExternalSessionFirstSendCapabilityInput,
 } from "@opencode/client"
 import { validApprovalText } from "@opencode/schema/external-approval"
+import { REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { Schema } from "effect"
 import path from "node:path"
+import type { ApprovalEndpoints } from "../context/session-access"
 import { isRecord } from "../util/record"
 import type { ExternalFirstSendCapability, FirstSendDestination, LiveApproval, SendOffer } from "./external-first-send"
 import { readFirstSendPolicy, sameFirstSendPolicy } from "./external-first-send-policy"
@@ -25,6 +27,7 @@ function decodeApproval(value: unknown, attemptID: string): Omit<LiveApproval, "
   if (
     !isRecord(value) ||
     value.kind !== "command" ||
+    (value.rejectEffect !== "decline" && value.rejectEffect !== "cancel") ||
     value.attemptID !== attemptID ||
     !validReviewID(value.requestID) ||
     !validApprovalText(value.command, 4096, true) ||
@@ -39,11 +42,22 @@ function decodeApproval(value: unknown, attemptID: string): Omit<LiveApproval, "
   return {
     requestID: value.requestID,
     attemptID,
+    rejectEffect: value.rejectEffect,
     command: value.command,
     cwd: value.cwd,
     ...(typeof value.reason === "string" && { reason: value.reason }),
     expiresAt: value.expiresAt,
   }
+}
+
+function samePendingApproval(left: Omit<LiveApproval, "reply">, right: Omit<LiveApproval, "reply">) {
+  return (
+    left.command === right.command &&
+    left.cwd === right.cwd &&
+    left.reason === right.reason &&
+    left.rejectEffect === right.rejectEffect &&
+    left.expiresAt === right.expiresAt
+  )
 }
 
 function receipt(value: unknown, confirmation = false): Receipt {
@@ -145,7 +159,7 @@ export async function loadExternalFirstSend(options: {
   signal: AbortSignal
   fetch?: typeof fetch
   sendSupported?: boolean
-  approvalsSupported?: boolean
+  approvalEndpoints?: ApprovalEndpoints
   statusOnlyOnUnavailable?: boolean
   locked?: boolean
 }): Promise<ExternalFirstSendCapability | undefined> {
@@ -243,7 +257,7 @@ export async function loadExternalFirstSend(options: {
         const requestOptions = { signal: readSignal(signal) }
         const result = turnAPI
           ? await sdk.sendReview(
-              { ...input, text, ...(expected.interactiveApprovals && { interactiveApprovals: true }) },
+              { ...input, text, ...(expected.approvalMode && { approvalMode: expected.approvalMode }) },
               requestOptions,
             )
           : await sdk.firstSendReview({ ...input, text }, requestOptions)
@@ -268,7 +282,7 @@ export async function loadExternalFirstSend(options: {
           result.expiresAt <= Date.now() ||
           !reviewedPolicy ||
           (turnAPI && !attempt) ||
-          (expected.interactiveApprovals ? !validApprovalToken(token) : token !== undefined) ||
+          (expected.approvalMode ? !validApprovalToken(token) : token !== undefined) ||
           !sameFirstSendPolicy(expected.policy, reviewedPolicy)
         )
           throw unavailable()
@@ -391,12 +405,7 @@ export async function loadExternalFirstSend(options: {
         const details = decodeApproval(value?.pending, attemptID)
         if (!details || handled.has(details.requestID)) return hide()
         if (last?.requestID === details.requestID) {
-          if (
-            last.command !== details.command ||
-            last.cwd !== details.cwd ||
-            last.reason !== details.reason ||
-            last.expiresAt !== details.expiresAt
-          ) {
+          if (!samePendingApproval(last, details)) {
             handled.add(details.requestID)
             return hide()
           }
@@ -463,8 +472,13 @@ export async function loadExternalFirstSend(options: {
       if (result?.canSend !== true) return
       const policy = readFirstSendPolicy(result.policy)
       if (!policy) return
-      const interactive = "interactiveApprovals" in result ? result.interactiveApprovals : undefined
-      if (interactive !== undefined && (interactive !== true || !turnAPI || options.approvalsSupported !== true))
+      const approvalMode = "approvalMode" in result ? result.approvalMode : undefined
+      if (
+        options.approvalEndpoints === "partial" ||
+        "interactiveApprovals" in result ||
+        ("approvalMode" in result &&
+          (approvalMode !== REJECT_EFFECT_APPROVAL_MODE || !turnAPI || options.approvalEndpoints !== "complete"))
+      )
         return { statusOnly: true }
       if (!turnAPI) return { offer: { policy } }
       if (
@@ -479,7 +493,7 @@ export async function loadExternalFirstSend(options: {
             policy,
             nextTurn: result.nextTurn,
             multiTurn: result.multiTurn,
-            ...(interactive && { interactiveApprovals: interactive }),
+            ...(approvalMode === REJECT_EFFECT_APPROVAL_MODE ? { approvalMode } : {}),
           },
         }
     } catch {

@@ -6,7 +6,13 @@ const options = [
   { kind: "reject_once", optionId: "fixture:reject-once", name: "Deny" },
   { kind: "allow_always", optionId: "fixture:allow-always", name: "Always" },
 ] as const
-const rawInput = { kind: "command", command: "  printf 'fixture'  ", cwd: "/fixture", reason: "Review me" }
+const rawInput = {
+  kind: "command",
+  command: "  printf 'fixture'  ",
+  cwd: "/fixture",
+  reason: "Review me",
+  rejectEffect: "decline",
+}
 const request = (raw: unknown = rawInput, sessionId = "id") => ({
   sessionId,
   toolCall: { toolCallId: "tool", rawInput: raw },
@@ -32,8 +38,13 @@ test("only an exact live command can be answered; rejects setup, invalid and con
     { ...rawInput, cwd: "relative" },
     { ...rawInput, cwd: "/fixture\u202e" },
     { ...rawInput, reason: "é".repeat(257) },
-  ])
+    { kind: rawInput.kind, command: rawInput.command, cwd: rawInput.cwd },
+    { ...rawInput, rejectEffect: null },
+    { ...rawInput, rejectEffect: "reject_once" },
+  ]) {
     expect(await broker.requestPermission(request(raw))).toEqual(cancelled())
+    expect(broker.pending()).toBeNull()
+  }
   expect(await broker.requestPermission(request(rawInput, "other"))).toEqual(cancelled())
   expect(await broker.requestPermission({ ...request(), options: [options[0]] })).toEqual(cancelled())
   expect(
@@ -42,13 +53,15 @@ test("only an exact live command can be answered; rejects setup, invalid and con
       options: [options[0], { ...options[1], optionId: options[0].optionId }],
     }),
   ).toEqual(cancelled())
-  for (const [decision, optionId] of [
-    ["allow-once", options[0].optionId],
-    ["deny", options[1].optionId],
+  for (const [rejectEffect, decision, optionId] of [
+    ["decline", "allow-once", options[0].optionId],
+    ["decline", "deny", options[1].optionId],
+    ["cancel", "deny", options[1].optionId],
   ] as const) {
-    const result = broker.requestPermission(request())
+    // The reject option is labeled "Deny" for both effects; only rawInput determines the effect.
+    const result = broker.requestPermission(request({ ...rawInput, rejectEffect }))
     const pending = broker.pending()!
-    expect(pending).toMatchObject({ ...rawInput, attemptID: "attempt" })
+    expect(pending).toMatchObject({ ...rawInput, rejectEffect, attemptID: "attempt" })
     expect(await broker.requestPermission(request())).toEqual(cancelled())
     expect(broker.reply(crypto.randomUUID(), decision)).toBe(false)
     expect(broker.pending()).toBe(pending)

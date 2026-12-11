@@ -1617,7 +1617,7 @@ function App(props: Pick<TuiInput, "externalFirstSend">) {
                         const selected = {
                           destination,
                           sendSupported,
-                          approvalsSupported: sessionAccess.approvalsSupported(),
+                          approvalEndpoints: sessionAccess.approvalEndpoints(),
                           harness: target.harness,
                           attempt,
                           current: (): boolean =>

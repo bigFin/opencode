@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { Database } from "@opencode/core/database/database"
 import { chmod, mkdir, rename, symlink, writeFile } from "node:fs/promises"
@@ -19,6 +19,7 @@ const flags = {
   codex_acp_restore: true,
   external_session_first_send: true,
   external_session_approvals: true,
+  external_session_multi_turn: true,
   codex_acp_first_send: true,
   antigravity: false,
 }
@@ -368,21 +369,27 @@ test("operator policy modes, explicit flag and ceiling, revisions, and both dire
         const capability = p.call("/send-capability", target)
         const readOnly = (yield* capability).body
         expect(readOnly.policy.id).toBe("codex-read-only-v1")
-        expect(readOnly.interactiveApprovals).toBeUndefined() // The project opted in, the operator didn't.
+        expect(readOnly).not.toHaveProperty("approvalMode") // The project opted in, the operator didn't.
+        expect(
+          yield* p.call("/send-review", { ...target, text: "Draft", approvalMode: "reject-effect-v1" }),
+        ).toMatchObject({
+          status: 409,
+          body: { reason: "invalid-review" },
+        })
         const revisions = new Set<string>([readOnly.policy.revision])
         for (const [writer, env, id, interactive] of [
           ["read-only", "0", "codex-read-only-v1", false],
           ["read-only", "false", "codex-read-only-v1", false],
-          ["read-only", "1", "codex-read-only-approvals-v1", true],
+          ["read-only", "1", "codex-read-only-approvals-v2", true],
           ["workspace-write", "false", "codex-workspace-write-v1", false],
-          ["workspace-write", "true", "codex-workspace-write-approvals-v1", true],
+          ["workspace-write", "true", "codex-workspace-write-approvals-v2", true],
         ] as const) {
           const current = (yield* withEnv(
             { OPENCODE_CODEX_WRITER_POLICY: writer, OPENCODE_CODEX_INTERACTIVE_APPROVALS: env },
             () => capability,
           )).body
           expect(current.policy.id).toBe(id)
-          expect(current.interactiveApprovals).toBe(interactive ? true : undefined)
+          expect(current.approvalMode).toBe(interactive ? "reject-effect-v1" : undefined)
           revisions.add(current.policy.revision)
         }
         expect(revisions.size).toBe(4)
@@ -402,7 +409,7 @@ test("operator policy modes, explicit flag and ceiling, revisions, and both dire
           (yield* withEnv({ OPENCODE_CODEX_INTERACTIVE_APPROVALS: "1" }, () =>
             withoutFlag.call("/send-capability", { ...target, sessionID: other.body.data.sessionID }),
           )).body,
-        ).not.toHaveProperty("interactiveApprovals")
+        ).not.toHaveProperty("approvalMode")
 
         const alias = path.join(f.root, "project-link")
         const inside = path.join(f.profile, "workspace")
@@ -433,21 +440,56 @@ test("only the initiating client can answer the exact live approval; stale decis
           const p = yield* f.project("live-approvals")
           const first = f.connectClient()
           const second = f.connectClient()
+          const db = Context.get(f.host.context, Database.Service).db
+          const waitForPending = (access: Parameters<typeof first.sendApprovalPending>[0]) =>
+            Effect.gen(function* () {
+              while (true) {
+                const result = yield* Effect.promise(() => first.sendApprovalPending(access))
+                if (result.pending) return result.pending
+                yield* Effect.sleep("10 millis")
+              }
+            }).pipe(Effect.timeout("3 seconds"))
           yield* p.mode("workspace-write")
-          for (const decision of ["allow-once", "deny", "policy-changed"] as const) {
-            const externalSessionID = `owned:${decision}`
+          for (const scenario of [
+            "allow-once",
+            "deny",
+            "cancel",
+            "policy-changed",
+            "expired",
+            "receipt-not-written",
+          ] as const) {
+            const decision = scenario === "cancel" || scenario === "receipt-not-written" ? "deny" : scenario
+            const noDecision = scenario === "policy-changed" || scenario === "expired"
+            const uncertain = noDecision || scenario === "receipt-not-written"
+            const externalSessionID = `owned:${scenario}`
             const opened = yield* p.open(externalSessionID)
             expect(opened).toMatchObject({ status: 200, body: { data: { externalSessionID } } })
             const target = { adapterID, externalSessionID, sessionID: opened.body.data.sessionID as string }
             const destination = { ...target, directory: p.directory }
             const text = "Synthetic client draft"
             expect(yield* p.call("/first-send-capability", target)).toEqual({ status: 200, body: { canSend: false } })
+            expect(yield* Effect.promise(() => first.sendCapability(destination))).toMatchObject({
+              canSend: true,
+              nextTurn: 1,
+              multiTurn: true,
+              approvalMode: "reject-effect-v1",
+            })
             expect(yield* p.call("/send-review", { ...target, text })).toMatchObject({
               status: 409,
               body: { reason: "invalid-review" },
             })
+            for (const legacy of [
+              { interactiveApprovals: true },
+              { approvalMode: "unknown-mode-canary" },
+              { approvalMode: "reject-effect-v1", interactiveApprovals: true },
+            ]) {
+              expect(yield* p.call("/send-review", { ...target, text, ...legacy })).toMatchObject({
+                status: 400,
+                body: { message: "Invalid external send payload." },
+              })
+            }
             const reviewed = yield* Effect.promise(() =>
-              first.sendReview({ ...destination, text, interactiveApprovals: true }),
+              first.sendReview({ ...destination, text, approvalMode: "reject-effect-v1" }),
             )
             expect(reviewed.approvalToken).toMatch(/^[0-9a-f]{64}$/)
             const { attemptID, approvalToken, reviewID, turn } = reviewed
@@ -462,18 +504,13 @@ test("only the initiating client can answer the exact live approval; stale decis
             const confirm = yield* Effect.promise(() =>
               first.sendConfirm({ ...valid, text, reviewID, turn, policy }),
             ).pipe(Effect.forkChild())
-            const pending = yield* Effect.gen(function* () {
-              while (true) {
-                const result = yield* Effect.promise(() => first.sendApprovalPending(valid))
-                if (result.pending) return result.pending
-                yield* Effect.sleep("10 millis")
-              }
-            }).pipe(Effect.timeout("3 seconds"))
+            const pending = yield* waitForPending(valid)
             expect(pending).toMatchObject({
               kind: "command",
               command: "  printf 'synthetic command'  ",
               cwd: p.directory,
               reason: "Synthetic reason",
+              rejectEffect: scenario === "cancel" ? "cancel" : "decline",
               attemptID,
             })
             const reply = { requestID: pending.requestID, decision: "allow-once" as const }
@@ -498,11 +535,32 @@ test("only the initiating client can answer the exact live approval; stale decis
                   expect(yield* Fiber.join(confirm)).toMatchObject({ status: "unknown", attemptID })
                 }),
               )
+            } else if (decision === "expired") {
+              const clock = spyOn(Date, "now").mockReturnValue(pending.expiresAt)
+              yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply })).pipe(
+                Effect.tap((result) => Effect.sync(() => expect(result).toEqual({ applied: false }))),
+                Effect.ensuring(Effect.sync(() => clock.mockRestore())),
+              )
+              expect(yield* Fiber.join(confirm)).toEqual({ status: "unknown", attemptID, turn: 1 })
+            } else if (scenario === "receipt-not-written") {
+              // The peer replies normally, but SQLite does not apply the acknowledgement CAS.
+              yield* db.$client.unsafe(`CREATE TRIGGER ignore_send_ack BEFORE UPDATE ON kv
+                WHEN OLD.key LIKE 'acp-first-send-target/v1/%' AND json_extract(NEW.value, '$.kind') = 'turn-acknowledged'
+                BEGIN SELECT RAISE(IGNORE); END`)
+              expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply, decision }))).toEqual({
+                applied: true,
+              })
+              expect(yield* Fiber.join(confirm)).toEqual({ status: "unknown", attemptID, turn: 1 })
+              yield* db.$client.unsafe("DROP TRIGGER ignore_send_ack")
             } else {
               expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply, decision }))).toEqual({
                 applied: true,
               })
-              expect(yield* Fiber.join(confirm)).toMatchObject({ status: "acknowledged", attemptID })
+              expect(yield* Fiber.join(confirm)).toMatchObject({
+                status: "acknowledged",
+                stopReason: scenario === "cancel" ? "cancelled" : "end_turn",
+                attemptID,
+              })
             }
             expect(yield* Effect.promise(() => first.sendApprovalPending(valid))).toEqual({ pending: null })
             expect(yield* Effect.promise(() => first.sendApprovalReply({ ...valid, ...reply }))).toEqual({
@@ -514,14 +572,13 @@ test("only the initiating client can answer the exact live approval; stale decis
               .map((entry) => entry.result.outcome)
             expect(wire.slice(0, 2)).toEqual([{ outcome: "cancelled" }, { outcome: "cancelled" }])
             expect(wire[2]).toEqual(
-              decision === "policy-changed"
+              noDecision
                 ? { outcome: "cancelled" }
                 : {
                     outcome: "selected",
                     optionId: decision === "deny" ? "fixture-deny" : "fixture-allow",
                   },
             )
-            const db = Context.get(f.host.context, Database.Service).db
             const rows = yield* db.$client.unsafe<{ value: string }>(
               "SELECT value FROM kv WHERE key LIKE 'acp-first-send-target/v1/%'",
             )
@@ -529,12 +586,73 @@ test("only the initiating client can answer the exact live approval; stale decis
             for (const secret of [approvalToken!, text, pending.command, pending.reason!, pending.cwd])
               expect(persisted).not.toContain(secret)
             expect(yield* Effect.promise(() => first.sendStatus(destination))).toMatchObject({
-              status: decision === "policy-changed" ? "unknown" : "acknowledged",
+              status: uncertain ? "unknown" : "acknowledged",
               attemptID,
             })
+            const next = yield* Effect.promise(() => first.sendCapability(destination))
+            if (uncertain) {
+              expect(next).toEqual({ canSend: false })
+              expect(
+                yield* p.call("/send-review", { ...target, text, approvalMode: "reject-effect-v1" }),
+              ).toMatchObject({
+                status: 409,
+                body: { reason: "slot-unavailable" },
+              })
+            } else {
+              expect(next).toMatchObject({
+                canSend: true,
+                nextTurn: 2,
+                multiTurn: true,
+                approvalMode: "reject-effect-v1",
+              })
+              if (scenario === "cancel") {
+                expect(yield* Effect.promise(() => first.sendStatus(destination))).toMatchObject({
+                  stopReason: "cancelled",
+                })
+                const freshText = "Fresh turn after cancellation"
+                const fresh = yield* Effect.promise(() =>
+                  first.sendReview({
+                    ...destination,
+                    text: freshText,
+                    approvalMode: "reject-effect-v1",
+                  }),
+                )
+                expect(fresh.turn).toBe(2)
+                expect(fresh.attemptID).not.toBe(attemptID)
+                const freshAccess = { ...destination, attemptID: fresh.attemptID, approvalToken: fresh.approvalToken }
+                const freshConfirm = yield* Effect.promise(() =>
+                  first.sendConfirm({
+                    ...freshAccess,
+                    text: freshText,
+                    reviewID: fresh.reviewID,
+                    turn: fresh.turn,
+                    policy,
+                  }),
+                ).pipe(Effect.forkChild())
+                const freshPending = yield* waitForPending(freshAccess)
+                expect(yield* Effect.promise(() => first.sendApprovalReply({ ...freshAccess, ...reply }))).toEqual({
+                  applied: false,
+                })
+                expect(
+                  yield* Effect.promise(() =>
+                    first.sendApprovalReply({
+                      ...freshAccess,
+                      requestID: freshPending.requestID,
+                      decision: "allow-once",
+                    }),
+                  ),
+                ).toEqual({ applied: true })
+                expect(yield* Fiber.join(freshConfirm)).toMatchObject({
+                  status: "acknowledged",
+                  stopReason: "end_turn",
+                  turn: 2,
+                  attemptID: fresh.attemptID,
+                })
+              }
+            }
           }
           expect((yield* p.wire).filter((entry) => entry.role === "writer" && entry.args)).toEqual(
-            Array.from({ length: 3 }, () => ({
+            Array.from({ length: 7 }, () => ({
               role: "writer",
               shellCanary: "unset",
               canary: null,
@@ -545,10 +663,40 @@ test("only the initiating client can answer the exact live approval; stale decis
                 f.profile,
                 "--policy",
                 "workspace-write",
-                "--interactive-approvals",
+                "--interactive-approvals-v2",
               ],
             })),
           )
         }),
+    )
+  }))
+
+test("an older ACP peer's unqualified approval is cancelled without a pending request", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    yield* withEnv({ ...f.env, OPENCODE_CODEX_INTERACTIVE_APPROVALS: "true" }, () =>
+      Effect.gen(function* () {
+        const p = yield* f.project("missing-effect")
+        yield* p.mode("read-only")
+        const externalSessionID = "owned:missing-effect"
+        const opened = yield* p.open(externalSessionID)
+        const target = { directory: p.directory, adapterID, externalSessionID, sessionID: opened.body.data.sessionID }
+        const client = f.connectClient()
+        const text = "Unqualified peer fixture"
+        const { reviewID, attemptID, turn, policy, approvalToken } = yield* Effect.promise(() =>
+          client.sendReview({ ...target, text, approvalMode: "reject-effect-v1" }),
+        )
+        const access = { ...target, attemptID, approvalToken }
+        const confirm = yield* Effect.promise(() =>
+          client.sendConfirm({ ...access, text, reviewID, turn, policy: { id: policy.id, revision: policy.revision } }),
+        ).pipe(Effect.forkChild())
+        expect(yield* Effect.promise(() => client.sendApprovalPending(access))).toEqual({ pending: null })
+        expect(yield* Fiber.join(confirm).pipe(Effect.timeout("3 seconds"))).toMatchObject({ status: "acknowledged" })
+        expect(yield* Effect.promise(() => client.sendApprovalPending(access))).toEqual({ pending: null })
+        expect((yield* p.wire).filter((entry) => entry.result).map((entry) => entry.result.outcome)).toEqual([
+          { outcome: "cancelled" }, // Setup callbacks are never shown.
+          { outcome: "cancelled" }, // A labeled reject option is not effect evidence.
+        ])
+      }),
     )
   }))

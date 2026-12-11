@@ -2,7 +2,7 @@ export * as AcpBackend from "./backend.js"
 
 import type { Model } from "@opencode/schema/model"
 import type { Client } from "@agentclientprotocol/sdk"
-import type { HarnessPolicy } from "@opencode/schema/harness-policy"
+import type { HarnessPolicy, REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option } from "effect"
 import type { connect } from "#acp-connection"
@@ -50,7 +50,7 @@ export interface ExistingDescriptor {
   ) =>
     | {
         readonly policy: typeof HarnessPolicy.Type
-        readonly interactiveApprovals?: true
+        readonly approvalMode?: typeof REJECT_EFFECT_APPROVAL_MODE
         // Capture the qualified launcher/config for this revision. Use only
         // the exact resume-only transport; the ordinary opener is not reused.
         readonly connectExisting: ConnectExisting

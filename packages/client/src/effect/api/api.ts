@@ -3010,7 +3010,7 @@ export type ExperimentalExternalSessionSendCapabilityOutput =
       readonly nextTurn: number
       readonly multiTurn: boolean
       readonly policy: { readonly id: string; readonly revision: string; readonly disclosure: string }
-      readonly interactiveApprovals?: true
+      readonly approvalMode?: "reject-effect-v1"
     }
 export type ExperimentalExternalSessionSendCapabilityOperation<E = never> = (
   input: ExperimentalExternalSessionSendCapabilityInput,
@@ -3023,7 +3023,7 @@ export type ExperimentalExternalSessionSendReviewInput = {
   readonly externalSessionID: string
   readonly sessionID: Session.ID
   readonly text: string
-  readonly interactiveApprovals?: true
+  readonly approvalMode?: "reject-effect-v1"
 }
 export type ExperimentalExternalSessionSendReviewOutput = {
   readonly reviewID: string
@@ -3116,6 +3116,7 @@ export type ExperimentalExternalSessionSendApprovalPendingOutput = {
     readonly requestID: string
     readonly attemptID: string
     readonly kind: "command"
+    readonly rejectEffect: "decline" | "cancel"
     readonly command: string
     readonly cwd: string
     readonly reason?: string

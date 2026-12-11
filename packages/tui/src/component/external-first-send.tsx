@@ -1,4 +1,5 @@
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import type { REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createHash } from "node:crypto"
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
@@ -44,11 +45,17 @@ type Receipt = AttemptIdentity &
     | { status: "prior-attempt"; outcome: "unknown" | "acknowledged" }
   )
 
-export type SendOffer = { policy: FirstSendPolicy; nextTurn?: number; multiTurn?: boolean; interactiveApprovals?: true }
+export type SendOffer = {
+  policy: FirstSendPolicy
+  nextTurn?: number
+  multiTurn?: boolean
+  approvalMode?: typeof REJECT_EFFECT_APPROVAL_MODE
+}
 
 export type LiveApproval = Readonly<{
   requestID: string
   attemptID: string
+  rejectEffect: "decline" | "cancel"
   command: string
   cwd: string
   reason?: string
@@ -584,8 +591,15 @@ function CommandApproval(props: { request: LiveApproval; reply: (decision: "allo
   const dimensions = useTerminalDimensions()
   const [active, setActive] = createSignal(0)
   const [sending, setSending] = createSignal(false)
-  const height = () => Math.max(1, Math.min(18, Math.floor(dimensions().height * 0.75) - 9))
-  const canAllow = () => dimensions().width >= 32 && height() >= 2
+  const stopsTurn = () => props.request.rejectEffect === "cancel"
+  const denyLabel = () => (stopsTurn() ? "Deny and stop turn" : "Deny")
+  const disclosure = () =>
+    stopsTurn()
+      ? "Denying stops this turn in Codex without undoing prior work. Allow once runs only this command and grants no future permission."
+      : "Allow once runs only this command and grants no future permission. Deny refuses it without undoing prior work."
+  // Reserve room for wrapped disclosure and actions below the scrollbox.
+  const height = () => Math.max(1, Math.min(18, Math.floor(dimensions().height * 0.75) - 14))
+  const canAllow = () => dimensions().width >= (stopsTurn() ? 40 : 32) && height() >= 2
   createEffect(() => {
     if (!canAllow()) setActive(0)
   })
@@ -599,7 +613,12 @@ function CommandApproval(props: { request: LiveApproval; reply: (decision: "allo
       setSending(false)
     }
   }
-  const deny = { label: "Deny", run: () => void choose("deny") }
+  const deny = {
+    get label() {
+      return denyLabel()
+    },
+    run: () => void choose("deny"),
+  }
   const allow = { label: "Allow once", run: () => void choose("allow-once") }
   const buttons = () => (canAllow() ? [deny, allow] : [deny])
   Keymap.createLayer(() => ({
@@ -622,7 +641,7 @@ function CommandApproval(props: { request: LiveApproval; reply: (decision: "allo
       buttons={<DialogButtons buttons={buttons()} active={active()} onActive={setActive} />}
     >
       <text fg={theme.text.muted} wrapMode="word">
-        Deny does not undo prior work. PgUp/PgDn scroll.
+        {disclosure()}
       </text>
       <scrollbox height={height()} ref={(value) => (scroll = value)}>
         <text fg={theme.text.base} wrapMode="char">{`Command:\n${props.request.command}`}</text>

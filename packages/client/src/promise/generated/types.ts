@@ -476,6 +476,7 @@ export type ExternalSessionPendingApproval = {
   requestID: string
   attemptID: string
   kind: "command"
+  rejectEffect: "decline" | "cancel"
   command: string
   cwd: string
   reason?: string
@@ -1266,7 +1267,7 @@ export type ExternalSessionSendCapability =
       nextTurn: number
       multiTurn: boolean
       policy: ExternalSessionHarnessPolicy
-      interactiveApprovals?: true
+      approvalMode?: "reject-effect-v1"
     }
 
 export type ExternalSessionSendReview = {
@@ -5587,7 +5588,7 @@ export type ExperimentalExternalSessionSendReviewInput = {
   readonly externalSessionID: string
   readonly sessionID: string
   readonly text: string
-  readonly interactiveApprovals?: true | undefined
+  readonly approvalMode?: "reject-effect-v1" | undefined
 }
 
 export type ExperimentalExternalSessionSendReviewOutput = ExternalSessionSendReview

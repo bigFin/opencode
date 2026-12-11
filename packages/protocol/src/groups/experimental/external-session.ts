@@ -1,5 +1,5 @@
 import { Project } from "@opencode/schema/project"
-import { HarnessPolicy, HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
+import { HarnessPolicy, HarnessPolicyIdentity, REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { AbsolutePath, PositiveInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { Workspace } from "@opencode/schema/workspace"
@@ -113,9 +113,9 @@ const Status = Schema.Union([
 
 const attemptID = Schema.String.check(Schema.isUUID())
 const turn = PositiveInt
-const interactiveApprovals = Schema.optionalKey(Schema.Literal(true))
+const approvalMode = Schema.optionalKey(Schema.Literal(REJECT_EFFECT_APPROVAL_MODE))
 const approvalToken = Schema.optionalKey(Schema.String)
-const SendDraft = Schema.Struct({ ...Draft.fields, interactiveApprovals }).annotate({
+const SendDraft = Schema.Struct({ ...Draft.fields, approvalMode }).annotate({
   identifier: "ExternalSession.SendDraft",
 })
 const SendCapability = Schema.Union([
@@ -125,7 +125,7 @@ const SendCapability = Schema.Union([
     nextTurn: turn,
     multiTurn: Schema.Boolean,
     policy: HarnessPolicy,
-    interactiveApprovals,
+    approvalMode,
   }),
 ]).annotate({ identifier: "ExternalSession.SendCapability" })
 const SendReview = Schema.Struct({
@@ -155,6 +155,7 @@ const PendingApproval = Schema.Struct({
   requestID,
   attemptID,
   kind: Schema.Literal("command"),
+  rejectEffect: Schema.Literals(["decline", "cancel"]),
   command: Schema.String,
   cwd: Schema.String,
   reason: Schema.optionalKey(Schema.String),
@@ -350,7 +351,7 @@ export const ExternalSessionEndpoints = [
     Destination,
     SendCapability,
     "Check external send capability",
-    "Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in.",
+    "Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in. If approvalMode is present, only clients that support that mode may request a review.",
   ),
   sendEndpoint(
     "sendReview",
@@ -358,7 +359,7 @@ export const ExternalSessionEndpoints = [
     SendDraft,
     SendReview,
     "Review an exact external message",
-    "Returns a short-lived bearer review and a separate, non-authorizing attempt ID. This does not send anything.",
+    "Returns a short-lived bearer review and a separate, non-authorizing attempt ID. Echo the advertised approvalMode if present; otherwise omit it. This does not send anything.",
   ),
   sendEndpoint(
     "sendConfirm",
@@ -382,7 +383,7 @@ export const ExternalSessionEndpoints = [
     ApprovalAccess,
     Schema.Struct({ pending: Schema.NullOr(PendingApproval) }),
     "Read a live external command approval",
-    "Returns the live command only to the initiating client with the approval token for this attempt.",
+    "Returns the live command only to the initiating client with the approval token for this attempt. The required rejectEffect says whether denying refuses the command or stops the turn.",
   ),
   sendEndpoint(
     "sendApprovalReply",

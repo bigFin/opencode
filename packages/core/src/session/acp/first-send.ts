@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from "drizzle-orm"
 import { Clock, Data, Effect, Exit, Option, Schema } from "effect"
-import { HarnessPolicy, type HarnessPolicyIdentity } from "@opencode/schema/harness-policy"
+import { HarnessPolicy, type HarnessPolicyIdentity, REJECT_EFFECT_APPROVAL_MODE } from "@opencode/schema/harness-policy"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { Database } from "../../database/database.js"
 import { Environment } from "../../environment/index.js"
@@ -72,7 +72,7 @@ type Destination = {
 }
 
 type Draft = Destination & { readonly text: string }
-type SendDraft = Draft & { readonly interactiveApprovals?: true }
+type SendDraft = Draft & { readonly approvalMode?: typeof REJECT_EFFECT_APPROVAL_MODE }
 
 type Review = Draft & {
   readonly reviewID: string
@@ -255,7 +255,11 @@ function qualification(backend: AcpBackend.ExistingDescriptor, directory: string
     const interactiveApprovals = flag && codexOperatorApprovals() === true
     const current = backend.firstSendPolicy?.(directory, { cachedOnly, interactiveApprovals })
     if (!current || typeof current.verify !== "function" || typeof current.connectExisting !== "function") return
-    if (current.interactiveApprovals && !interactiveApprovals) return
+    if (
+      current.approvalMode !== undefined &&
+      (!interactiveApprovals || current.approvalMode !== REJECT_EFFECT_APPROVAL_MODE)
+    )
+      return
     const policy = decodePolicy(current.policy, { onExcessProperty: "error" })
     if (Option.isNone(policy)) return
     return { ...current, policy: Object.freeze(policy.value) }
@@ -422,7 +426,10 @@ export const makeFirstSend = Effect.gen(function* () {
     const binding = yield* selected(input)
     const current = qualification(binding.backend, binding.scope.directory, yield* approvalsEnabled)
     if (!current) return yield* new FirstSendError({ reason: "unavailable" })
-    if (current.interactiveApprovals !== input.interactiveApprovals || (current.interactiveApprovals && !turnAPI))
+    if (
+      "interactiveApprovals" in input ||
+      (current.approvalMode ? !turnAPI || input.approvalMode !== current.approvalMode : "approvalMode" in input)
+    )
       return yield* new FirstSendError({ reason: "invalid-review" })
     const now = yield* Clock.currentTimeMillis
     const turn = turnAPI
@@ -445,7 +452,7 @@ export const makeFirstSend = Effect.gen(function* () {
       text: input.text,
       policy: current.policy,
     })
-    const token = current.interactiveApprovals ? randomBytes(32).toString("hex") : undefined
+    const token = current.approvalMode ? randomBytes(32).toString("hex") : undefined
     reviews.set(review.reviewID, {
       review,
       turnAPI,
@@ -502,7 +509,7 @@ export const makeFirstSend = Effect.gen(function* () {
       const current = qualification(binding.backend, draft.directory, enabled, cachedOnly)
       if (
         current &&
-        (current.interactiveApprovals === true) === (saved.approvalDigest !== undefined) &&
+        (current.approvalMode === REJECT_EFFECT_APPROVAL_MODE) === (saved.approvalDigest !== undefined) &&
         sameIdentity(current.policy, draft.policy) &&
         current.policy.disclosure === draft.policy.disclosure
       )
@@ -709,7 +716,7 @@ export const makeFirstSend = Effect.gen(function* () {
       const binding = yield* selected(destination)
       const now = yield* Clock.currentTimeMillis
       const current = qualification(binding.backend, binding.scope.directory, yield* approvalsEnabled)
-      return current && !current.interactiveApprovals && retryable(status(binding.state, now, destination.sessionID))
+      return current && !current.approvalMode && retryable(status(binding.state, now, destination.sessionID))
         ? { canSend: true as const, policy: current.policy }
         : { canSend: false as const }
     }),
@@ -741,7 +748,7 @@ export const makeFirstSend = Effect.gen(function* () {
             nextTurn: turn,
             multiTurn,
             policy: current.policy,
-            ...(current.interactiveApprovals && { interactiveApprovals: current.interactiveApprovals }),
+            ...(current.approvalMode && { approvalMode: current.approvalMode }),
           }
         : { canSend: false as const }
     }),

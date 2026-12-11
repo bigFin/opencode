@@ -395,22 +395,41 @@ const turnPath = (op: string) => `${endpoint}/send-${op}`
 const currentOpenApi = () => Bun.file(new URL("../../protocol/openapi.json", import.meta.url)).json()
 const openapi = async () => {
   const document = await currentOpenApi()
-  for (const op of ["capability", "review", "confirm", "status"]) delete document.paths[turnPath(op)]
+  for (const op of ["capability", "review", "confirm", "status", "approval-pending", "approval-reply"])
+    delete document.paths[turnPath(op)]
   return document
 }
 const sendOps = (app: { writes: string[] }) => app.writes.map((route) => route.slice(sendPath("").length))
 const exactTarget = { sessionID, adapterID: "fixture", externalSessionID }
 
-test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", async (decision) => {
+test.each([
+  ["decline", "deny"],
+  ["cancel", "deny"],
+  ["cancel", "allow-once"],
+  ["decline", "close"],
+] as const)("44-column live approval dialog: %s / %s", async (rejectEffect, decision) => {
+  const approvalPolicy = {
+    ...policy,
+    id: "codex-workspace-write-approvals-v2",
+    disclosure:
+      "Codex runs tools under this server’s Codex policy (workspace-write sandbox with temp dirs excluded, sandboxed shell network is off, on-request approval with user reviewer, goals disabled). Workspace edits run without asking; qualified command escalations ask Allow once or Deny (denying may stop the turn depending on Codex); this approval grants no future permission, unqualified approvals are refused, and denying does not undo prior work.",
+  }
   const approvalToken = "7".repeat(64)
   const requestID = crypto.randomUUID()
   const attemptID = crypto.randomUUID()
   const reviewID = crypto.randomUUID()
   const confirm = Promise.withResolvers<Response>()
   const calls: { op: string; body: Record<string, unknown> }[] = []
-  const ack = { status: "acknowledged", stopReason: "end_turn", multiTurn: false, turn: 1, attemptID }
+  const ack = {
+    status: "acknowledged",
+    stopReason: rejectEffect === "cancel" && decision === "deny" ? "cancelled" : "end_turn",
+    multiTurn: false,
+    turn: 1,
+    attemptID,
+  }
   const pending = {
     kind: "command",
+    rejectEffect,
     command: "printf '**plain text**'",
     cwd: "/fixture/working-directory",
     reason: "Synthetic reason",
@@ -418,25 +437,44 @@ test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", 
     attemptID,
     expiresAt: Date.now() + 60_000,
   }
-  await using app = await fixture(undefined, false, projectID, async (url, request) => {
-    if (url.pathname === "/openapi.json") return json(await currentOpenApi())
-    if (!url.pathname.startsWith(turnPath(""))) return
-    const op = url.pathname.slice(turnPath("").length)
-    const body = await request.json()
-    calls.push({ op, body })
-    expect(url.searchParams.toString()).toBe(new URLSearchParams({ directory }).toString())
-    if (op === "capability")
-      return json({ canSend: true, nextTurn: 1, multiTurn: false, policy, interactiveApprovals: true })
-    if (op === "status") return json({ status: "not-started" })
-    if (op === "review")
-      return json({ reviewID, attemptID, turn: 1, policy, approvalToken, expiresAt: Date.now() + 60_000 })
-    if (op === "confirm") return confirm.promise
-    if (op === "approval-pending") return json({ pending })
-    if (op === "approval-reply") {
-      confirm.resolve(json(ack))
-      return json({ applied: true })
-    }
-  })
+  await using app = await fixture(
+    undefined,
+    false,
+    projectID,
+    async (url, request) => {
+      if (url.pathname === "/openapi.json") return json(await currentOpenApi())
+      if (!url.pathname.startsWith(turnPath(""))) return
+      const op = url.pathname.slice(turnPath("").length)
+      const body = await request.json()
+      calls.push({ op, body })
+      expect(url.searchParams.toString()).toBe(new URLSearchParams({ directory }).toString())
+      if (op === "capability")
+        return json({
+          canSend: true,
+          nextTurn: 1,
+          multiTurn: false,
+          policy: approvalPolicy,
+          approvalMode: "reject-effect-v1",
+        })
+      if (op === "status") return json({ status: "not-started" })
+      if (op === "review")
+        return json({
+          reviewID,
+          attemptID,
+          turn: 1,
+          policy: approvalPolicy,
+          approvalToken,
+          expiresAt: Date.now() + 60_000,
+        })
+      if (op === "confirm") return confirm.promise
+      if (op === "approval-pending") return json({ pending })
+      if (op === "approval-reply") {
+        confirm.resolve(json(ack))
+        return json({ applied: true })
+      }
+    },
+    44,
+  )
   try {
     await adopt(app)
     await focused(app)
@@ -444,14 +482,21 @@ test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", 
     app.mockInput.pressKey("e", { ctrl: true })
     await visible(app, "Review external message — Turn 1")
     send(app)
-    const frame = await visible(app, "External command approval")
-    for (const detail of [pending.command, pending.cwd, pending.reason, "Deny", "Allow once"])
+    const deny = rejectEffect === "cancel" ? "Deny and stop turn" : "Deny"
+    const frame = await app.waitForFrame((text) => text.includes("External command approval") && text.includes(deny))
+    for (const detail of [pending.command, pending.cwd, pending.reason, deny, "Allow once"])
       expect(frame).toContain(detail)
+    expect(frame.replace(/\s+/g, " ")).toContain(
+      rejectEffect === "cancel"
+        ? "Denying stops this turn in Codex without undoing prior work. Allow once runs only this command and grants no future permission."
+        : "Allow once runs only this command and grants no future permission. Deny refuses it without undoing prior work.",
+    )
+    if (rejectEffect === "decline") expect(frame).not.toContain("Deny and stop turn")
     expect(frame).not.toContain(approvalToken)
     expect(calls.find((call) => call.op === "review")?.body).toEqual({
       ...exactTarget,
       text: "draft for a command",
-      interactiveApprovals: true,
+      approvalMode: "reject-effect-v1",
     })
     expect(calls.find((call) => call.op === "confirm")?.body).toEqual({
       ...exactTarget,
@@ -459,7 +504,7 @@ test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", 
       reviewID,
       attemptID,
       turn: 1,
-      policy: identity,
+      policy: { id: approvalPolicy.id, revision: approvalPolicy.revision },
       approvalToken,
     })
     expect(calls.find((call) => call.op === "approval-pending")?.body).toEqual({
@@ -484,7 +529,10 @@ test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", 
     } else {
       if (decision === "allow-once") app.mockInput.pressArrow("right")
       app.mockInput.pressEnter()
-      await visible(app, "acknowledged Turn 1")
+      const outcome = await app.waitForFrame((text) =>
+        text.replace(/\s+/g, "").includes(`acknowledgedTurn1(${ack.stopReason})`),
+      )
+      expect(outcome).not.toContain("External command approval")
       expect(calls.filter((call) => call.op === "approval-reply").map((call) => call.body)).toEqual([
         {
           ...exactTarget,
@@ -500,13 +548,19 @@ test.each(["deny", "allow-once", "close"] as const)("live approval dialog: %s", 
   }
 })
 
-test("locks an interactive offer when either approval endpoint is absent", async () => {
+test.each([
+  [["approval-pending"], { approvalMode: "reject-effect-v1" }],
+  [["approval-reply"], {}],
+  [["approval-pending", "approval-reply"], { approvalMode: "reject-effect-v1" }],
+  [[], { approvalMode: "unknown-version" }],
+  [[], { interactiveApprovals: true }],
+] as const)("locks an unsupported approval offer (%j / %j)", async (omitted, mode) => {
   const document = await currentOpenApi()
-  delete document.paths[turnPath("approval-reply")]
+  for (const op of omitted) delete document.paths[turnPath(op)]
   await using app = await fixture(undefined, false, projectID, async (url) => {
     if (url.pathname === "/openapi.json") return json(document)
     if (url.pathname === turnPath("capability"))
-      return json({ canSend: true, nextTurn: 1, multiTurn: false, policy, interactiveApprovals: true })
+      return json({ canSend: true, nextTurn: 1, multiTurn: false, policy, ...mode })
     if (url.pathname === turnPath("status")) return json({ status: "not-started" })
   })
   await adopt(app)
@@ -532,6 +586,7 @@ test("source ignores unsafe and cross-attempt details, then drops approval acces
   const destination = { ...exactTarget, directory, projectID, server: "http://fixture.invalid" }
   const pending = {
     kind: "command",
+    rejectEffect: "decline",
     command: "printf safe",
     cwd: directory,
     reason: "OK",
@@ -544,6 +599,10 @@ test("source ignores unsafe and cross-attempt details, then drops approval acces
     { ...pending, cwd: "relative" },
     { ...pending, reason: "é".repeat(257) },
     { ...pending, attemptID: crypto.randomUUID() },
+    { ...pending, rejectEffect: undefined },
+    { ...pending, rejectEffect: "deny" },
+    pending,
+    { ...pending, rejectEffect: "cancel" }, // Same ID with a changed effect must never relabel the live decision.
     pending,
   ]
   const fetch = Object.assign(
@@ -551,7 +610,7 @@ test("source ignores unsafe and cross-attempt details, then drops approval acces
       const request = new Request(input, init)
       const op = new URL(request.url).pathname.slice(turnPath("").length)
       if (op === "capability")
-        return json({ canSend: true, policy, nextTurn: 1, multiTurn: false, interactiveApprovals: true })
+        return json({ canSend: true, policy, nextTurn: 1, multiTurn: false, approvalMode: "reject-effect-v1" })
       if (op === "review")
         return json({
           policy,
@@ -584,25 +643,26 @@ test("source ignores unsafe and cross-attempt details, then drops approval acces
     signal: controller.signal,
     current: () => current,
     sendSupported: true,
-    approvalsSupported: true,
+    approvalEndpoints: "complete",
     fetch,
   })
   const reviewed = await source?.review({ ...destination, text: "fixture" }, view.signal)
   if (reviewed?.status !== "ready" || !source) throw new Error("Missing fixture review")
   expect(JSON.stringify(reviewed)).not.toContain(approvalToken)
-  const shown: string[] = []
+  const shown: (string | null)[] = []
   const result = source.confirm(reviewed.review, {
     signal: view.signal,
     show(request) {
-      if (!request) return
-      shown.push(request.command)
-      active.resolve(request)
+      shown.push(request?.rejectEffect ?? null)
+      if (request) active.resolve(request)
     },
   })
   try {
     const request = await active.promise
     await pendingPoll.promise
-    expect(shown).toEqual([pending.command])
+    expect(shown).toEqual(["decline", null])
+    await request.reply("deny")
+    expect(replies).toBe(0)
     current = false
     controller.abort()
     expect(lastPollSignal?.aborted).toBe(true)

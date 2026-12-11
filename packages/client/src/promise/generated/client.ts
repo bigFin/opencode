@@ -2367,7 +2367,7 @@ export function make(options: ClientOptions) {
                 externalSessionID: input["externalSessionID"],
                 sessionID: input["sessionID"],
                 text: input["text"],
-                interactiveApprovals: input["interactiveApprovals"],
+                approvalMode: input["approvalMode"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 409],

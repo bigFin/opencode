@@ -2200,7 +2200,7 @@ const EndpointExperimentalExternalSessionSendReview =
           externalSessionID: input["externalSessionID"],
           sessionID: input["sessionID"],
           text: input["text"],
-          interactiveApprovals: input["interactiveApprovals"],
+          approvalMode: input["approvalMode"],
         },
       }).pipe(Effect.mapError(mapClientError)),
     )

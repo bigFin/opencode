@@ -17165,7 +17165,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in.",
+        "description": "Experimental: may change without compatibility guarantees. Returns the eligible next turn and qualified policy without contacting the harness. Later turns require a separate opt-in. If approvalMode is present, only clients that support that mode may request a review.",
         "summary": "Check external send capability",
         "requestBody": {
           "content": {
@@ -17280,7 +17280,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Returns a short-lived bearer review and a separate, non-authorizing attempt ID. This does not send anything.",
+        "description": "Experimental: may change without compatibility guarantees. Returns a short-lived bearer review and a separate, non-authorizing attempt ID. Echo the advertised approvalMode if present; otherwise omit it. This does not send anything.",
         "summary": "Review an exact external message",
         "requestBody": {
           "content": {
@@ -17639,7 +17639,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Returns the live command only to the initiating client with the approval token for this attempt.",
+        "description": "Experimental: may change without compatibility guarantees. Returns the live command only to the initiating client with the approval token for this attempt. The required rejectEffect says whether denying refuses the command or stops the turn.",
         "summary": "Read a live external command approval",
         "requestBody": {
           "content": {
@@ -23539,6 +23539,10 @@
             "type": "string",
             "enum": ["command"]
           },
+          "rejectEffect": {
+            "type": "string",
+            "enum": ["decline", "cancel"]
+          },
           "command": {
             "type": "string"
           },
@@ -23554,7 +23558,7 @@
             "maximum": 9007199254740991
           }
         },
-        "required": ["requestID", "attemptID", "kind", "command", "cwd", "expiresAt"],
+        "required": ["requestID", "attemptID", "kind", "rejectEffect", "command", "cwd", "expiresAt"],
         "additionalProperties": false
       },
       "ExternalSession.PolicyIdentity": {
@@ -23684,9 +23688,9 @@
               "policy": {
                 "$ref": "#/components/schemas/ExternalSession.HarnessPolicy"
               },
-              "interactiveApprovals": {
-                "type": "boolean",
-                "enum": [true]
+              "approvalMode": {
+                "type": "string",
+                "enum": ["reject-effect-v1"]
               }
             },
             "required": ["canSend", "nextTurn", "multiTurn", "policy"],
@@ -23820,9 +23824,9 @@
             "type": "string",
             "maxLength": 32768
           },
-          "interactiveApprovals": {
-            "type": "boolean",
-            "enum": [true]
+          "approvalMode": {
+            "type": "string",
+            "enum": ["reject-effect-v1"]
           }
         },
         "required": ["adapterID", "externalSessionID", "sessionID", "text"],

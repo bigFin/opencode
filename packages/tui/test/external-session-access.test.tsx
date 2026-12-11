@@ -94,7 +94,7 @@ test("classifies the advertised session GET and keeps incomplete documents out o
     restore: true,
     firstSend: true,
     send: true,
-    approvals: true,
+    approvalEndpoints: "complete",
   })
   expect(classifySessionProjection(legacy)).toEqual({ kind: "legacy", restore: false })
   expect(classifySessionProjection({ components: marked.components }).kind).toBe("unknown")
