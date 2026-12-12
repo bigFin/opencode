@@ -3,6 +3,7 @@ export * as Voice from "./voice.js"
 import { type AIError } from "@opencode/ai/effect"
 import {
   Realtime,
+  type RealtimeDataChannel,
   type RealtimeEngine,
   type RealtimeSession,
   type RealtimeTransport,
@@ -17,6 +18,7 @@ import { AIHttpClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { Model } from "./model.js"
 import { ModelsDev } from "./models-dev.js"
+import { Provider } from "./provider.js"
 
 export interface ModelInfo {
   readonly model: string
@@ -24,6 +26,7 @@ export interface ModelInfo {
   readonly engine: string
   readonly provider: string
   readonly transports: readonly RealtimeTransportType[]
+  readonly dataChannel?: RealtimeDataChannel
   readonly available: boolean
 }
 
@@ -56,6 +59,16 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Voice") {}
 
+type Offer = {
+  readonly engine: RealtimeEngine
+  readonly provider: string
+  readonly connection?: Integration.Info["connections"][number]
+  readonly model?: Model.Info
+  readonly providerInfo?: Provider.Info
+  readonly custom: boolean
+  readonly info: ModelInfo
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -63,6 +76,7 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const modelService = yield* Model.Service
     const modelsDev = yield* ModelsDev.Service
+    const providerService = yield* Provider.Service
 
     // Integration lists the active credential first, then newer stored credentials, then non-empty env vars.
     const findConnection = (provider: string, methods: readonly string[] = ["key"]) =>
@@ -82,36 +96,96 @@ export const layer = Layer.effect(
       return hosted && { provider: openCodeLive.provider, connection: hosted }
     })
 
-    // Each engine's voice models from the provider that would start them, newest first. A provider with a connection
-    // offers the realtime models its config leaves on, at the URL config gives them; one without lists models.dev's,
-    // unavailable. models.dev says which voice API each model speaks.
+    // Each engine's voice models from the provider that would start them, newest first, along with explicitly
+    // configured realtime models (e.g. Azure Foundry GPT-Live deployments) qualified as `provider/model` so they never
+    // shadow or hijack bare OpenAI/Console IDs.
     const offered = Effect.fnUntraced(function* () {
       const catalog = yield* modelsDev.get()
       const realtime = yield* modelService.available(["realtime"])
-      const lists = yield* Effect.forEach(Realtime.engines, (engine) =>
+      const allProviders = yield* providerService.all()
+      const providerByID = new Map(allProviders.map((item) => [item.id, item]))
+      const configuredOffers: Offer[] = []
+      const configuredModels = new Set<Model.Info>()
+
+      for (const model of realtime) {
+        const cfg = model.realtime
+        if (!cfg) continue
+        const engine = Realtime.engines.find((item) => item.id === cfg.protocol)
+        if (!engine) continue
+        configuredModels.add(model)
+        const providerInfo = providerByID.get(model.providerID)
+        const transports = resolveTransports(engine, cfg.transports)
+        const integrationID = providerInfo?.integrationID ?? model.providerID
+        const methods = integrationID === openCodeLive.provider ? ["key", "oauth"] : ["key"]
+        const connection = yield* findConnection(integrationID, methods)
+        const endpoint = configuredEndpoint(model, providerInfo)
+        const hasKey = connection !== undefined || configuredKey(model, providerInfo) !== undefined
+        const needsExplicitEndpoint = model.providerID !== engine.provider
+        const available = transports.length > 0 && hasKey && (!needsExplicitEndpoint || endpoint !== undefined)
+        configuredOffers.push({
+          engine,
+          provider: model.providerID,
+          connection,
+          model,
+          providerInfo,
+          custom: true,
+          info: {
+            model: `${model.providerID}/${model.id}`,
+            name: model.name,
+            engine: engine.id,
+            provider: model.providerID,
+            transports,
+            ...(cfg.dataChannel ? { dataChannel: cfg.dataChannel } : {}),
+            available,
+          },
+        })
+      }
+
+      const builtIns = yield* Effect.forEach(Realtime.engines, (engine) =>
         source(engine).pipe(
-          Effect.map((found) => {
+          Effect.map((found): Offer[] => {
             const provider = found?.provider ?? engine.provider
+            const providerInfo = providerByID.get(Provider.ID.make(provider))
             const voices = (catalog.find((item) => item.info.id === provider)?.voices ?? []).filter(
               (voice) => voice.api === engine.api,
             )
-            const offer = (info: { readonly model: string; readonly name: string }, model?: Model.Info) => ({
+            const offer = (info: { readonly model: string; readonly name: string }, model?: Model.Info): Offer => ({
               engine,
-              found,
+              provider,
+              connection: found?.connection,
               model,
-              info: { ...info, engine: engine.id, provider, transports: engine.transports, available: !!found },
+              providerInfo,
+              custom: false,
+              info: {
+                ...info,
+                engine: engine.id,
+                provider,
+                transports: engine.transports,
+                ...(model?.realtime?.dataChannel ? { dataChannel: model.realtime.dataChannel } : {}),
+                available: !!found,
+              },
             })
             if (!found)
               return voices
                 .toSorted((a, b) => b.releaseDate.localeCompare(a.releaseDate))
                 .map((voice) => offer({ model: voice.id, name: voice.name }))
             return realtime
-              .filter((model) => model.providerID === provider && voices.some((voice) => voice.id === model.modelID))
+              .filter(
+                (model) =>
+                  !configuredModels.has(model) &&
+                  model.providerID === provider &&
+                  voices.some((voice) => voice.id === model.modelID),
+              )
               .map((model) => offer({ model: model.id, name: model.name }, model))
           }),
         ),
       )
-      return lists.flat()
+
+      return [
+        ...configuredOffers.filter((item) => item.info.available),
+        ...builtIns.flat(),
+        ...configuredOffers.filter((item) => !item.info.available),
+      ]
     })
 
     const models = Effect.fn("Voice.models")(function* () {
@@ -129,17 +203,30 @@ export const layer = Layer.effect(
         })
 
       const engine = offer.engine
-      const found = offer.found
-      const credential = found
+      const credential = offer.connection
         ? yield* integrations.connection
-            .resolve(found.connection)
-            .pipe(Effect.mapError((error) => new UnavailableError({ service: found.provider, message: error.message })))
-        : undefined
-      const access = found && credential && sessionAccess(found.provider, credential, offer.model)
-      if (found === undefined || access === undefined)
+            .resolve(offer.connection)
+            .pipe(Effect.mapError((error) => new UnavailableError({ service: offer.provider, message: error.message })))
+        : offer.custom
+          ? (() => {
+              const key = configuredKey(offer.model, offer.providerInfo)
+              return key ? Credential.Key.make({ type: "key", key }) : undefined
+            })()
+          : undefined
+
+      const access =
+        credential &&
+        (offer.custom
+          ? customSessionAccess(offer, credential)
+          : sessionAccess(offer.provider, credential, offer.model))
+      if (access === undefined)
         return yield* new UnavailableError({
-          service: engine.provider,
-          message: engine.id === "openai-live" ? missingLiveKeyMessage : missingKeyMessage[engine.provider],
+          service: offer.custom ? offer.provider : engine.provider,
+          message: offer.custom
+            ? missingCustomMessage(offer)
+            : engine.id === "openai-live"
+              ? missingLiveKeyMessage
+              : missingKeyMessage[engine.provider],
         })
 
       return yield* Realtime.connect({
@@ -147,6 +234,8 @@ export const layer = Layer.effect(
         model: offer.model?.modelID ?? input.model,
         session: input.session,
         transport: input.transport,
+        ...(offer.info.dataChannel ? { dataChannel: offer.info.dataChannel } : {}),
+        ...(offer.model?.realtime?.delegationModel ? { delegationModel: offer.model.realtime.delegationModel } : {}),
         ...access,
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
@@ -154,7 +243,7 @@ export const layer = Layer.effect(
           (error: AIError): Error =>
             error.reason._tag === "InvalidRequest" || error.reason._tag === "UnsupportedOperation"
               ? new InvalidRequestError({ message: error.message })
-              : new UnavailableError({ message: error.message, service: found.provider }),
+              : new UnavailableError({ message: error.message, service: offer.provider }),
         ),
       )
     })
@@ -166,11 +255,72 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, Model.node, ModelsDev.node, aiHttpClient],
+  deps: [Integration.node, Model.node, ModelsDev.node, Provider.node, aiHttpClient],
 })
 
 /** OpenCode hosts GPT-Live on its OpenAI account, billed to the workspace whose credential starts a session. */
 const openCodeLive = { provider: "opencode" } as const
+
+const resourceNamePattern = /^[a-zA-Z0-9-]+$/
+
+const nonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+const configuredKey = (model: Model.Info | undefined, provider: Provider.Info | undefined) =>
+  nonEmptyString(model?.settings?.apiKey) ?? nonEmptyString(provider?.settings?.apiKey)
+
+const azureResourceEndpoint = (resourceName: string | undefined) =>
+  resourceName && resourceNamePattern.test(resourceName)
+    ? `https://${resourceName}.openai.azure.com/openai/v1`
+    : undefined
+
+const configuredEndpoint = (
+  model: Model.Info | undefined,
+  provider: Provider.Info | undefined,
+  credential?: Credential.Value,
+) => {
+  const explicit = nonEmptyString(model?.settings?.baseURL) ?? nonEmptyString(provider?.settings?.baseURL)
+  if (explicit) return explicit
+  const resource =
+    nonEmptyString(model?.settings?.resourceName) ??
+    nonEmptyString(provider?.settings?.resourceName) ??
+    nonEmptyString(credential?.metadata?.resourceName)
+  return azureResourceEndpoint(resource)
+}
+
+const resolveTransports = (
+  engine: RealtimeEngine,
+  configured: readonly RealtimeTransportType[] | undefined,
+): readonly RealtimeTransportType[] =>
+  configured === undefined ? engine.transports : engine.transports.filter((item) => configured.includes(item))
+
+const customSessionAccess = (offer: Offer, credential: Credential.Value) => {
+  const baseURL = configuredEndpoint(offer.model, offer.providerInfo, credential)
+  if (offer.provider !== offer.engine.provider && baseURL === undefined) return undefined
+  const headers = offer.model?.headers
+  if (offer.provider === openCodeLive.provider) {
+    if (credential.type === "external" || baseURL === undefined) return undefined
+    const orgID = credential.metadata?.orgID
+    const mergedHeaders = typeof orgID === "string" ? { ...headers, "x-opencode-org-id": orgID } : headers
+    return {
+      apiKey: Redacted.make(credential.type === "oauth" ? credential.access : credential.key),
+      baseURL,
+      ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+    }
+  }
+  if (credential.type !== "key") return undefined
+  return {
+    apiKey: Redacted.make(credential.key),
+    ...(baseURL ? { baseURL } : {}),
+    ...(headers ? { headers } : {}),
+  }
+}
+
+const missingCustomMessage = (offer: Offer) =>
+  `Voice model "${offer.info.model}" needs an API key and endpoint configured for provider "${offer.provider}".`
 
 /**
  * What a credential starts a session with: a provider's API key on its own API, or an OpenCode Console API key or

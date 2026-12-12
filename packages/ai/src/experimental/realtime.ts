@@ -20,14 +20,22 @@ export type RealtimeTransport =
 
 export type RealtimeSession = Readonly<Record<string, unknown>>
 
+export type RealtimeAuth = "ephemeral" | "none" | "direct"
+
+export type RealtimeDataChannel = "pre-negotiated" | "in-band"
+
 export interface RealtimeConnectInput {
   readonly engine: RealtimeEngine
   readonly model: string
   readonly apiKey: Redacted.Redacted
-  /** Where a GPT-Live session starts, OpenAI by default: another host of its API, such as OpenCode's. */
+  /** Where a realtime session starts, overriding the engine's default upstream host. */
   readonly baseURL?: string
   /** Headers that host needs besides the API key, such as OpenCode's workspace. */
   readonly headers?: Readonly<Record<string, string>>
+  /** How a GPT-Live WebRTC call negotiates its `oai-events` data channel (`pre-negotiated` by default; `in-band` omits `dcid`). */
+  readonly dataChannel?: RealtimeDataChannel
+  /** Optional deployment/model override for `session.delegation.responses.model` on GPT-Live sessions. */
+  readonly delegationModel?: string
   readonly timeout?: RequestTimeout
   readonly session?: RealtimeSession
   readonly transport: RealtimeTransportInput
@@ -47,32 +55,42 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
   const resolved = input.engine
   if (!resolved.transports.some((type) => type === input.transport.type))
     return yield* invalidRequest(`${input.model} only supports ${resolved.transports.join(", ")} transport`)
-  const session = { ...input.session, model: input.model }
+  const session = applyDelegationModel({ ...input.session, model: input.model }, input.delegationModel)
 
   switch (resolved.id) {
     case "openai-live": {
+      if (input.dataChannel === "in-band" && input.transport.type === "webrtc" && input.transport.dcid !== undefined)
+        return yield* invalidRequest(
+          "This voice model requires in-band WebRTC data channel negotiation (dcid is not supported); please update your OpenCode client.",
+        )
+      const transport =
+        input.dataChannel === "in-band" && input.transport.type === "webrtc"
+          ? { type: "webrtc" as const, sdp: input.transport.sdp }
+          : input.transport
+      const baseURL = normalizeBaseURL(input.baseURL ?? OPENAI_BASE_URL)
       const data = yield* post(
         resolved.id,
-        `${input.baseURL ?? OPENAI_BASE_URL}/live/sessions`,
+        `${baseURL}/live/sessions`,
         input.apiKey,
-        { session, transport: input.transport },
+        { session, transport },
         LiveSessionResponse,
         { headers: input.headers, timeout: input.timeout },
       )
       return { type: "webrtc" as const, sdp: data.transport.sdp }
     }
     case "openai-realtime": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? OPENAI_BASE_URL)
       if (input.transport.type === "websocket")
         return yield* clientSecret(
           resolved.id,
-          OPENAI_BASE_URL,
+          baseURL,
           input.model,
           input.apiKey,
           {
             expires_after: { anchor: "created_at", seconds: 60 },
             session,
           },
-          input.timeout,
+          { headers: input.headers, timeout: input.timeout },
         )
       const form = new FormData()
       form.append("sdp", input.transport.sdp)
@@ -80,31 +98,35 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
       const query = input.transport.dcid === undefined ? "" : `?dcid=${input.transport.dcid}`
       const sdp = yield* post(
         resolved.id,
-        `${OPENAI_BASE_URL}/realtime/calls${query}`,
+        `${baseURL}/realtime/calls${query}`,
         input.apiKey,
         form,
         Schema.String,
-        { timeout: input.timeout },
+        { headers: input.headers, timeout: input.timeout },
       )
       return { type: "webrtc" as const, sdp }
     }
-    case "xai-realtime":
+    case "xai-realtime": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? XAI_BASE_URL)
       return yield* clientSecret(
         resolved.id,
-        XAI_BASE_URL,
+        baseURL,
         input.model,
         input.apiKey,
         {
           expires_after: { seconds: 60 },
         },
-        input.timeout,
+        { headers: input.headers, timeout: input.timeout },
       )
+    }
     case "gemini-live": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? GOOGLE_BASE_URL)
+      const wsBase = baseURL.replace(/^http/, "ws").replace(/\/v1(?:alpha|beta)$/, "")
       const now = yield* Clock.currentTimeMillis
       const expiresAt = now + 60_000
       const data = yield* post(
         resolved.id,
-        `${GOOGLE_BASE_URL}/auth_tokens`,
+        `${baseURL}/auth_tokens`,
         input.apiKey,
         {
           uses: 1,
@@ -113,11 +135,11 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
           bidiGenerateContentSetup: { ...input.session, model: `models/${input.model}` },
         },
         AuthTokenResponse,
-        { authHeader: "x-goog-api-key", timeout: input.timeout },
+        { authHeader: "x-goog-api-key", headers: input.headers, timeout: input.timeout },
       )
       return {
         type: "websocket" as const,
-        url: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained",
+        url: `${wsBase}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained`,
         token: data.name,
         expiresAt: Math.floor(expiresAt / 1000),
       }
@@ -153,6 +175,32 @@ const AuthTokenResponse = Schema.fromJsonString(
 )
 
 const invalidRequest = (message: string) => new AIError({ reason: new InvalidRequestError({ message }) })
+
+const normalizeBaseURL = (url: string) => url.replace(/\/+$/, "")
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const applyDelegationModel = (
+  session: Record<string, unknown>,
+  delegationModel: string | undefined,
+): Record<string, unknown> => {
+  if (!delegationModel) return session
+  const delegation = session.delegation
+  if (!isPlainObject(delegation) || delegation.type !== "responses") return session
+  const responses = delegation.responses
+  if (!isPlainObject(responses)) return session
+  return {
+    ...session,
+    delegation: {
+      ...delegation,
+      responses: {
+        ...responses,
+        model: delegationModel,
+      },
+    },
+  }
+}
 
 const post = <A>(
   route: string,
@@ -197,9 +245,12 @@ const clientSecret = (
   model: string,
   apiKey: Redacted.Redacted,
   body: Record<string, unknown>,
-  timeout?: RequestTimeout,
+  options: {
+    readonly headers?: Readonly<Record<string, string>>
+    readonly timeout?: RequestTimeout
+  } = {},
 ) =>
-  post(route, `${baseURL}/realtime/client_secrets`, apiKey, body, ClientSecretResponse, { timeout }).pipe(
+  post(route, `${baseURL}/realtime/client_secrets`, apiKey, body, ClientSecretResponse, options).pipe(
     Effect.map(
       (data): RealtimeTransport => ({
         type: "websocket",

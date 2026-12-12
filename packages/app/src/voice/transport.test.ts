@@ -23,6 +23,7 @@ class FakeChannel {
 class FakePeer {
   static last: FakePeer
   channel = new FakeChannel()
+  dataChannelCalls: { label: string; init?: RTCDataChannelInit }[] = []
   iceGatheringState: RTCIceGatheringState = "complete"
   connectionState: RTCPeerConnectionState = "new"
   localDescription: { type: string; sdp: string } | null = null
@@ -35,7 +36,9 @@ class FakePeer {
     FakePeer.last = this
   }
 
-  createDataChannel() {
+  createDataChannel(label: string, init?: RTCDataChannelInit) {
+    this.dataChannelCalls.push({ label, init })
+
     return this.channel
   }
 
@@ -292,4 +295,51 @@ test("a rejected session.update keeps the live call open", async () => {
   // A request keeps its own ID, so a later rejection can name the delegation that sent it.
   result.transport.send({ type: "response.create", event_id: "del_1_4" })
   expect(result.peer.channel.sent.at(-1)).toEqual({ type: "response.create", event_id: "del_1_4" })
+})
+
+test("in-band dataChannel models open oai-events in-band and omit dcid while default keeps pre-negotiated id 4", async () => {
+  const inBand = open(() =>
+    Promise.resolve({
+      models: [
+        {
+          ...live,
+          model: "azure-canadacentral/gpt-live-1",
+          provider: "azure-canadacentral",
+          dataChannel: "in-band" as const,
+        },
+      ],
+    }),
+  )
+
+  void inBand.transport.join({ id: "ses_1" }, "")
+  await settle()
+
+  expect(inBand.peer.dataChannelCalls).toEqual([{ label: "oai-events", init: { ordered: true } }])
+  expect(inBand.session.mock.calls[0][0].transport).toEqual({ type: "webrtc", sdp: "v=0 offer" })
+  expect("dcid" in inBand.session.mock.calls[0][0].transport).toBe(false)
+
+  const preNegotiated = open()
+  void preNegotiated.transport.join({ id: "ses_1" }, "")
+  await settle()
+
+  expect(preNegotiated.peer.dataChannelCalls).toEqual([
+    { label: "oai-events", init: { negotiated: true, id: 4, ordered: true } },
+  ])
+  expect(preNegotiated.session.mock.calls[0][0].transport).toEqual({ type: "webrtc", sdp: "v=0 offer", dcid: 4 })
+})
+
+test("closing before voice discovery resolves releases the peer without creating a channel or posting a session", async () => {
+  const modelsDeferred = Promise.withResolvers<Awaited<ReturnType<Voice["models"]>>>()
+  const result = open(() => modelsDeferred.promise)
+  const joined = failure(result.transport.join({ id: "ses_1" }, ""))
+  await settle()
+
+  await result.transport.close()
+  modelsDeferred.resolve({ models: [live] })
+  await settle()
+
+  expect(await joined).toBe("connection")
+  expect(result.peer.closed).toBe(true)
+  expect(result.peer.dataChannelCalls).toEqual([])
+  expect(result.session).not.toHaveBeenCalled()
 })

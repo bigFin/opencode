@@ -1559,6 +1559,7 @@ declare module "opencode:plugin" {
     releaseDate?: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ConfigModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
@@ -2698,6 +2699,7 @@ declare module "opencode:plugin" {
     name: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
@@ -2728,6 +2730,18 @@ declare module "opencode:plugin" {
     factor: number
     until: string
   }
+
+  export type ModelRealtime = {
+    protocol: string
+    transports?: Array<"webrtc" | "websocket">
+    auth?: ModelRealtimeAuth
+    dataChannel?: ModelRealtimeDataChannel
+    delegationModel?: string
+  }
+
+  export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
+
+  export type ModelRealtimeDataChannel = "pre-negotiated" | "in-band"
 
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 
@@ -3541,6 +3555,7 @@ declare module "opencode:plugin" {
     text: string
     description?: string
     metadata?: Record<string, unknown>
+    wake?: boolean
   }
 
   export type SessionInboxUser = {
@@ -4446,12 +4461,15 @@ declare module "opencode:plugin" {
     branch: VcsBranch
   }
 
+  export type VoiceDataChannel = "pre-negotiated" | "in-band"
+
   export type VoiceModel = {
     model: string
     name: string
     engine: string
     provider: string
     transports: VoiceTransportType[]
+    dataChannel?: VoiceDataChannel | null
     available: boolean
   }
 

@@ -1610,6 +1610,7 @@ export type ExperimentalVoiceModelsOutput = {
     readonly engine: string
     readonly provider: string
     readonly transports: ReadonlyArray<"webrtc" | "websocket">
+    readonly dataChannel?: ("pre-negotiated" | "in-band") | undefined
     readonly available: boolean
   }>
   readonly default?: string | undefined

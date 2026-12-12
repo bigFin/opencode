@@ -99,6 +99,12 @@ const mockModels = (models: readonly Model.Info[] = onModels) =>
     available: (types) => Effect.succeed(models.filter((model) => types?.includes(model.type ?? "chat"))),
   })
 
+const mockProviders = (providers: readonly Provider.Info[] = []) =>
+  Layer.mock(Provider.Service, {
+    all: () => Effect.succeed(providers),
+    get: (id) => Effect.succeed(providers.find((item) => item.id === id)),
+  })
+
 const mockIntegration = (
   connections: (id: Integration.ID) => Integration.Info["connections"],
   resolve: Integration.Interface["connection"]["resolve"] = () => Effect.die("Voice.models resolved a credential"),
@@ -125,14 +131,22 @@ const start = (
   connections: Partial<Record<string, Integration.Info["connections"]>>,
   requests: HttpClientRequest.HttpClientRequest[],
   models: readonly Model.Info[] = onModels,
+  providers: readonly Provider.Info[] = [],
+  options?: {
+    readonly transport?: { readonly type: "webrtc"; readonly sdp: string; readonly dcid?: number } | { readonly type: "websocket" }
+    readonly session?: Readonly<Record<string, unknown>>
+    readonly resolve?: Integration.Interface["connection"]["resolve"]
+  },
 ) =>
   Effect.flatMap(Voice.Service, (voice) =>
     voice.session({
       model,
+      ...(options?.session ? { session: options.session } : {}),
       transport:
-        model.startsWith("grok-") || model.startsWith("gemini-")
+        options?.transport ??
+        (model.startsWith("grok-") || model.startsWith("gemini-")
           ? { type: "websocket" }
-          : { type: "webrtc", sdp: "v=0" },
+          : { type: "webrtc", sdp: "v=0" }),
     }),
   ).pipe(
     Effect.provide(
@@ -141,7 +155,8 @@ const start = (
           Layer.mergeAll(
             modelsDev,
             mockModels(models),
-            mockIntegration((id) => connections[id] ?? [], resolveCredential),
+            mockProviders(providers),
+            mockIntegration((id) => connections[id] ?? [], options?.resolve ?? resolveCredential),
             Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(
               Layer.provide(
                 Layer.succeed(
@@ -252,6 +267,7 @@ it.effect("lists voice models with availability and default without resolving cr
               Layer.mergeAll(
                 modelsDev,
                 mockModels(),
+                mockProviders(),
                 mockIntegration((id) => connections[id] ?? []),
                 Layer.succeed(
                   AIHttpClient,
@@ -374,6 +390,7 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
               Layer.mergeAll(
                 modelsDev,
                 mockModels(models),
+                mockProviders(),
                 mockIntegration((id) => (id === "opencode" ? opencode.opencode : [])),
                 Layer.succeed(
                   AIHttpClient,
@@ -394,5 +411,179 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
     expect(yield* list([...others, dev])).toEqual(["gpt-live-1"])
     yield* start("gpt-live-1", opencode, requests, [...others, dev])
     expect(requests.map((req) => req.url)).toEqual(["https://console.dev.example/inference/openai/v1/live/sessions"])
+  }),
+)
+
+it.effect("routes configured Azure GPT-Live deployments by qualified ID without hijacking bare Console IDs", () =>
+  Effect.gen(function* () {
+    const azureSecret = "az-dummy-secret-value-never-leak"
+    const azureProvider: Provider.Info = {
+      id: Provider.ID.make("azure-canadacentral"),
+      name: "Azure AI Foundry Regional",
+      activation: "enabled",
+      package: "@opencode/ai/providers/openai",
+      settings: {
+        baseURL: "https://insights-ca.services.ai.azure.com/openai/v1",
+        apiKey: azureSecret,
+      },
+    }
+    const aliasedAzure: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("azure-canadacentral"), Model.ID.make("live-voice-alias")),
+      modelID: Model.ID.make("gpt-live-1"),
+      type: "realtime",
+      name: "GPT-Live 1 (Azure Canada Central)",
+      realtime: {
+        protocol: "openai-live",
+        transports: ["webrtc"],
+        dataChannel: "in-band",
+        delegationModel: "gpt-6.2-sol",
+      },
+      settings: {
+        baseURL: "https://insights-ca.services.ai.azure.com/openai/v1",
+        apiKey: azureSecret,
+      },
+    }
+    const nativeAzureProvider: Provider.Info = {
+      id: Provider.ID.make("azure"),
+      name: "Azure OpenAI",
+      activation: "enabled",
+      package: "@opencode/ai/providers/azure/responses",
+      settings: { resourceName: "native-azure-res" },
+    }
+    const nativeAzureModel: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("azure"), Model.ID.make("gpt-live-1")),
+      type: "realtime",
+      name: "GPT-Live 1 (Azure)",
+      realtime: {
+        protocol: "openai-live",
+        dataChannel: "in-band",
+      },
+    }
+    const missingEndpointProvider: Provider.Info = {
+      id: Provider.ID.make("custom-missing-url"),
+      name: "Broken Custom",
+      activation: "enabled",
+      package: "@opencode/ai/providers/openai",
+      settings: { apiKey: "must-not-go-to-openai" },
+    }
+    const missingEndpointModel: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("custom-missing-url"), Model.ID.make("gpt-live-1")),
+      type: "realtime",
+      name: "Broken Custom Live",
+      realtime: { protocol: "openai-live", dataChannel: "in-band" },
+    }
+
+    const models = [...onModels, aliasedAzure, nativeAzureModel, missingEndpointModel]
+    const providers = [azureProvider, nativeAzureProvider, missingEndpointProvider]
+    const connections: Partial<Record<string, Integration.Info["connections"]>> = {
+      opencode: [credential("console", "oauth")],
+      azure: [credential("active", "key")],
+    }
+
+    const discovered = yield* Effect.flatMap(Voice.Service, (voice) => voice.models()).pipe(
+      Effect.provide(
+        Voice.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              modelsDev,
+              mockModels(models),
+              mockProviders(providers),
+              mockIntegration((id) => connections[id] ?? []),
+              Layer.succeed(
+                AIHttpClient,
+                HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+
+    expect(JSON.stringify(discovered)).not.toContain(azureSecret)
+    expect(JSON.stringify(discovered)).not.toContain("must-not-go-to-openai")
+    expect(discovered.default).toBe("azure-canadacentral/live-voice-alias")
+    expect(discovered.models[0]).toEqual({
+      model: "azure-canadacentral/live-voice-alias",
+      name: "GPT-Live 1 (Azure Canada Central)",
+      engine: "openai-live",
+      provider: "azure-canadacentral",
+      transports: ["webrtc"],
+      dataChannel: "in-band",
+      available: true,
+    })
+    expect(discovered.models.find((item) => item.model === "azure/gpt-live-1")).toMatchObject({
+      dataChannel: "in-band",
+      available: true,
+    })
+    expect(discovered.models.find((item) => item.model === "custom-missing-url/gpt-live-1")).toMatchObject({
+      available: false,
+    })
+    expect(discovered.models.find((item) => item.model === "gpt-live-1")).toMatchObject({
+      provider: "opencode",
+      available: true,
+    })
+
+    const requests: HttpClientRequest.HttpClientRequest[] = []
+    yield* start("azure-canadacentral/live-voice-alias", connections, requests, models, providers, {
+      session: {
+        delegation: {
+          type: "responses",
+          responses: { model: "gpt-6.1-sol", instructions: "delegator" },
+        },
+      },
+      transport: { type: "webrtc", sdp: "v=0" },
+    })
+    yield* start("azure/gpt-live-1", connections, requests, models, providers, {
+      transport: { type: "webrtc", sdp: "v=0" },
+    })
+    yield* start("gpt-live-1", connections, requests, models, providers, {
+      transport: { type: "webrtc", sdp: "v=0", dcid: 4 },
+    })
+
+    expect(requests.map((req) => [req.url, req.headers.authorization])).toEqual([
+      ["https://insights-ca.services.ai.azure.com/openai/v1/live/sessions", `Bearer ${azureSecret}`],
+      ["https://native-azure-res.openai.azure.com/openai/v1/live/sessions", "Bearer sk-active"],
+      ["https://opencode.ai/inference/openai/v1/live/sessions", "Bearer console-access"],
+    ])
+    const azureBody = JSON.parse(new TextDecoder().decode((requests[0].body as { body: Uint8Array }).body))
+    expect(azureBody).toEqual({
+      session: {
+        model: "gpt-live-1",
+        delegation: {
+          type: "responses",
+          responses: { model: "gpt-6.2-sol", instructions: "delegator" },
+        },
+      },
+      transport: { type: "webrtc", sdp: "v=0" },
+    })
+
+    // Rejecting dcid for an in-band model must fail before making any upstream request.
+    const dcidErr = yield* start("azure-canadacentral/live-voice-alias", connections, requests, models, providers, {
+      transport: { type: "webrtc", sdp: "v=0", dcid: 4 },
+    }).pipe(Effect.flip)
+    expect(dcidErr._tag).toBe("Voice.InvalidRequestError")
+    expect(requests).toHaveLength(3)
+
+    // Missing endpoint on a custom provider must fail cleanly and never reach api.openai.com.
+    const missingErr = yield* start("custom-missing-url/gpt-live-1", connections, requests, models, providers, {
+      transport: { type: "webrtc", sdp: "v=0" },
+    }).pipe(Effect.flip)
+    expect(missingErr._tag).toBe("Voice.UnavailableError")
+    expect(requests).toHaveLength(3)
+
+    // A failing stored connection must not silently fall back to settings.apiKey or Console.
+    const resolveErr = yield* start(
+      "azure-canadacentral/live-voice-alias",
+      { ...connections, "azure-canadacentral": [credential("broken", "key")] },
+      requests,
+      models,
+      providers,
+      {
+        transport: { type: "webrtc", sdp: "v=0" },
+        resolve: () => Effect.fail({ message: "keychain locked" } as never),
+      },
+    ).pipe(Effect.flip)
+    expect(resolveErr).toMatchObject({ _tag: "Voice.UnavailableError", service: "azure-canadacentral" })
+    expect(requests).toHaveLength(3)
   }),
 )

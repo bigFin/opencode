@@ -6,12 +6,17 @@ export const VoiceTransportType = Schema.Literals(["webrtc", "websocket"]).annot
   identifier: "VoiceTransportType",
 })
 
+export const VoiceDataChannel = Schema.Literals(["pre-negotiated", "in-band"]).annotate({
+  identifier: "VoiceDataChannel",
+})
+
 export const VoiceModel = Schema.Struct({
   model: Schema.String,
   name: Schema.String,
   engine: Schema.String,
   provider: Schema.String,
   transports: Schema.Array(VoiceTransportType),
+  dataChannel: Schema.optional(VoiceDataChannel),
   available: Schema.Boolean,
 }).annotate({ identifier: "VoiceModel" })
 

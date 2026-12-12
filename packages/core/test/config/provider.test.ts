@@ -1480,4 +1480,50 @@ describe("ConfigProviderPlugin.Plugin", () => {
       }),
     ),
   )
+
+  it.effect("applies configured realtime voice metadata onto Model.Info and keeps it out of chat listings", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("azure-canadacentral")
+      const modelID = Model.ID.make("live-alias")
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              "azure-canadacentral": {
+                name: "Azure AI Foundry Regional",
+                settings: { baseURL: "https://example.services.ai.azure.com/openai/v1" },
+                models: {
+                  "live-alias": {
+                    modelID: "gpt-live-1",
+                    type: "realtime",
+                    name: "GPT-Live 1 (Azure)",
+                    realtime: {
+                      protocol: "openai-live",
+                      transports: ["webrtc"],
+                      dataChannel: "in-band",
+                      delegationModel: "gpt-6.2-sol",
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const realtime = yield* models.available(["realtime"])
+      const chat = yield* models.available()
+      expect(chat.some((item) => item.providerID === providerID && item.id === modelID)).toBe(false)
+      const entry = required(realtime.find((item) => item.providerID === providerID && item.id === modelID))
+      expect(entry.modelID).toBe(Model.ID.make("gpt-live-1"))
+      expect(entry.realtime).toEqual({
+        protocol: "openai-live",
+        transports: ["webrtc"],
+        dataChannel: "in-band",
+        delegationModel: "gpt-6.2-sol",
+      })
+    }),
+  )
 })

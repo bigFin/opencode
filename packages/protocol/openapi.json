@@ -22521,6 +22521,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Config.Model.Settings"
           },
@@ -27023,6 +27026,9 @@
           "acp": {
             "type": "boolean"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Model.Settings"
           },
@@ -27137,6 +27143,40 @@
         },
         "required": ["factor", "until"],
         "additionalProperties": false
+      },
+      "Model.Realtime": {
+        "type": "object",
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["webrtc", "websocket"]
+            }
+          },
+          "auth": {
+            "$ref": "#/components/schemas/Model.RealtimeAuth"
+          },
+          "dataChannel": {
+            "$ref": "#/components/schemas/Model.RealtimeDataChannel"
+          },
+          "delegationModel": {
+            "type": "string"
+          }
+        },
+        "required": ["protocol"],
+        "additionalProperties": false
+      },
+      "Model.RealtimeAuth": {
+        "type": "string",
+        "enum": ["ephemeral", "none", "direct"]
+      },
+      "Model.RealtimeDataChannel": {
+        "type": "string",
+        "enum": ["pre-negotiated", "in-band"]
       },
       "Model.ReasoningField": {
         "anyOf": [
@@ -32749,6 +32789,10 @@
         "required": ["_tag", "videoID", "message"],
         "additionalProperties": false
       },
+      "VoiceDataChannel": {
+        "type": "string",
+        "enum": ["pre-negotiated", "in-band"]
+      },
       "VoiceModel": {
         "type": "object",
         "properties": {
@@ -32769,6 +32813,16 @@
             "items": {
               "$ref": "#/components/schemas/VoiceTransportType"
             }
+          },
+          "dataChannel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceDataChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "available": {
             "type": "boolean"

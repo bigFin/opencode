@@ -33,7 +33,7 @@ export type VoiceClientEvent =
 export class VoiceTransport {
   private readonly abort = new AbortController()
   private peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" })
-  private channel = this.peer.createDataChannel("oai-events", { negotiated: true, id: 4, ordered: true })
+  private channel?: RTCDataChannel
   private sender = this.peer.addTransceiver("audio", { direction: "sendrecv" }).sender
   private audio = new Audio()
   private context = new AudioContext()
@@ -50,6 +50,7 @@ export class VoiceTransport {
   private closeTimer?: ReturnType<typeof setTimeout>
   private levelTimer?: ReturnType<typeof setInterval>
   private model = ""
+  private dataChannelMode: "pre-negotiated" | "in-band" = "pre-negotiated"
 
   constructor(
     private readonly inputOptions: {
@@ -62,13 +63,6 @@ export class VoiceTransport {
     // A media element pulls the remote track in Chromium. A Web Audio-only
     // sink can report silence even while RTP is arriving.
     this.audio.autoplay = true
-    this.channel.onmessage = (message: MessageEvent<string>) => {
-      const event = decodeEvent(message.data)
-
-      if (event) this.dispatch({ type: "channel.message", event })
-    }
-
-    this.channel.onclose = () => this.dispatch({ type: "channel.closed" })
     this.peer.onicegatheringstatechange = () => {
       if (this.peer.iceGatheringState === "complete") this.dispatch({ type: "ice.complete" })
     }
@@ -97,7 +91,7 @@ export class VoiceTransport {
   }
 
   send(event: VoiceClientEvent) {
-    if (!this.canSend || this.channel.readyState !== "open") throw new VoiceFailure("dropped")
+    if (!this.canSend || !this.channel || this.channel.readyState !== "open") throw new VoiceFailure("dropped")
     this.channel.send(JSON.stringify({ event_id: uuid(), ...event }))
   }
 
@@ -199,10 +193,17 @@ export class VoiceTransport {
     }
 
     if (effect.type === "close.handshake.start") {
+      if (!this.channel) {
+        this.dispatch({ type: "channel.closed" })
+
+        return
+      }
+
       this.closeTimer = setTimeout(() => this.dispatch({ type: "close.timeout" }), effect.ms)
       // A channel that is already closing throws; its close event is on the way, so settle now.
+      const channel = this.channel
       void Promise.resolve()
-        .then(() => this.channel.send(JSON.stringify({ type: "session.close", event_id: uuid() })))
+        .then(() => channel.send(JSON.stringify({ type: "session.close", event_id: uuid() })))
         .catch(() => this.dispatch({ type: "channel.closed" }))
 
       return
@@ -211,8 +212,11 @@ export class VoiceTransport {
     if (effect.type === "close.timer.clear") return clearTimeout(this.closeTimer)
 
     if (effect.type === "release.peer") {
-      this.channel.onmessage = null
-      this.channel.onclose = null
+      if (this.channel) {
+        this.channel.onmessage = null
+        this.channel.onclose = null
+      }
+
       this.peer.onconnectionstatechange = null
       this.peer.ontrack = null
       this.peer.close()
@@ -237,21 +241,50 @@ export class VoiceTransport {
 
   private async prepareOffer() {
     await this.context.resume()
+
+    if (this.abort.signal.aborted) return
+
     const offered = await this.inputOptions.voice.models({ signal: this.abort.signal })
 
-    // The server lists models newest first.
+    if (this.abort.signal.aborted) return
+
+    // The server lists models in priority order (explicitly configured models first, then newest built-ins).
     const live = offered.models.find(
       (model) => model.engine === "openai-live" && model.available && model.transports.includes("webrtc"),
     )
 
     if (!live) return this.dispatch({ type: "step.failed", step: "offer", reason: "unavailable" })
+
     this.model = live.model
+    this.dataChannelMode = live.dataChannel === "in-band" ? "in-band" : "pre-negotiated"
+
+    const channel = this.peer.createDataChannel(
+      "oai-events",
+      this.dataChannelMode === "in-band" ? { ordered: true } : { negotiated: true, id: 4, ordered: true },
+    )
+
+    channel.onmessage = (message: MessageEvent<string>) => {
+      const event = decodeEvent(message.data)
+
+      if (event) this.dispatch({ type: "channel.message", event })
+    }
+
+    channel.onclose = () => this.dispatch({ type: "channel.closed" })
+    this.channel = channel
 
     await this.peer.setLocalDescription(await this.peer.createOffer())
+
+    if (this.abort.signal.aborted) return
+
     this.dispatch({ type: "offer.ready", iceComplete: this.peer.iceGatheringState === "complete" })
   }
 
   private async negotiate(viewing: VoiceJoinTarget, tail: string) {
+    const transport =
+      this.dataChannelMode === "in-band"
+        ? { type: "webrtc" as const, sdp: this.peer.localDescription!.sdp }
+        : { type: "webrtc" as const, sdp: this.peer.localDescription!.sdp, dcid: 4 }
+
     const response = await this.inputOptions.voice.session(
       {
         model: this.model,
@@ -269,7 +302,7 @@ export class VoiceTransport {
             },
           },
         },
-        transport: { type: "webrtc", sdp: this.peer.localDescription!.sdp, dcid: 4 },
+        transport,
       },
       { signal: this.abort.signal },
     )

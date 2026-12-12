@@ -169,4 +169,75 @@ describe("experimental Realtime", () => {
       ])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("unsupported transport reached the network")))),
   )
+
+  it.effect("supports in-band GPT-Live WebRTC without dcid and overrides delegated Responses model", () =>
+    Effect.gen(function* () {
+      const result = yield* Realtime.connect({
+        engine: Realtime.engines[0],
+        model: "gpt-live-1",
+        apiKey: Redacted.make("azure-key"),
+        baseURL: "https://example-resource.services.ai.azure.com/openai/v1/",
+        dataChannel: "in-band",
+        delegationModel: "gpt-6.2-sol",
+        session: {
+          instructions: "Be brief.",
+          delegation: {
+            type: "responses",
+            responses: {
+              model: "gpt-6.1-sol",
+              instructions: "Delegator instructions.",
+              tools: [{ type: "function", name: "list_sessions" }],
+              reasoning: { effort: "low" },
+            },
+          },
+        },
+        transport: { type: "webrtc", sdp: "v=0\r\no=azure-offer\r\n" },
+      })
+      expect(result).toEqual({ type: "webrtc", sdp: "v=0\r\no=azure-answer\r\n" })
+    }).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const req = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            expect(req.url).toBe("https://example-resource.services.ai.azure.com/openai/v1/live/sessions")
+            expect(req.headers.get("authorization")).toBe("Bearer azure-key")
+            expect(JSON.parse(input.text)).toEqual({
+              session: {
+                instructions: "Be brief.",
+                model: "gpt-live-1",
+                delegation: {
+                  type: "responses",
+                  responses: {
+                    model: "gpt-6.2-sol",
+                    instructions: "Delegator instructions.",
+                    tools: [{ type: "function", name: "list_sessions" }],
+                    reasoning: { effort: "low" },
+                  },
+                },
+              },
+              transport: { type: "webrtc", sdp: "v=0\r\no=azure-offer\r\n" },
+            })
+            return input.respond(
+              JSON.stringify({ session: { id: "live_1" }, transport: { sdp: "v=0\r\no=azure-answer\r\n" } }),
+            )
+          }),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("rejects explicit dcid for in-band GPT-Live sessions before network I/O", () =>
+    Effect.gen(function* () {
+      const error = yield* Realtime.connect({
+        engine: Realtime.engines[0],
+        model: "gpt-live-1",
+        apiKey: Redacted.make("azure-key"),
+        baseURL: "https://example-resource.openai.azure.com/openai/v1",
+        dataChannel: "in-band",
+        transport: { type: "webrtc", sdp: "v=0", dcid: 4 },
+      }).pipe(Effect.flip)
+      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.message).toContain("in-band")
+    }).pipe(Effect.provide(dynamicResponse(() => Effect.die("dcid request reached the network")))),
+  )
 })

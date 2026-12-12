@@ -314,6 +314,14 @@ function overlay(
     if (config.releaseDate !== undefined) model.time = { released: Date.parse(config.releaseDate) }
     if (config.compatibility !== undefined) model.compatibility = { ...model.compatibility, ...config.compatibility }
     if (config.package !== undefined) model.package = config.package
+    if (config.realtime !== undefined) {
+      const { transports, ...rest } = config.realtime
+      model.realtime = {
+        ...model.realtime,
+        ...rest,
+        ...(transports !== undefined ? { transports: [...transports] } : {}),
+      }
+    }
     if (config.settings !== undefined) model.settings = Provider.mergeOverlay(model.settings, config.settings)
     if (config.headers !== undefined) model.headers = Provider.mergeHeaders(model.headers, config.headers)
     if (config.body !== undefined) model.body = Provider.mergeOverlay(model.body, config.body)

@@ -1091,6 +1091,8 @@ pub struct SessionInboxSyntheticPayload {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5632,6 +5634,43 @@ pub struct ModelCompatibility {
     pub media_input: Option<ModelMediaInput>,
 }
 
+literal_enum! {
+ModelRealtimeTransportsItem {
+    Webrtc => "webrtc",
+    Websocket => "websocket",
+}
+}
+
+literal_enum! {
+/// `Model.RealtimeAuth`
+ModelRealtimeAuth {
+    Ephemeral => "ephemeral",
+    None => "none",
+    Direct => "direct",
+}
+}
+
+literal_enum! {
+/// `Model.RealtimeDataChannel`
+ModelRealtimeDataChannel {
+    PreNegotiated => "pre-negotiated",
+    InBand => "in-band",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelRealtime {
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transports: Option<Vec<ModelRealtimeTransportsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ModelRealtimeAuth>,
+    #[serde(rename = "dataChannel", default, skip_serializing_if = "Option::is_none")]
+    pub data_channel: Option<ModelRealtimeDataChannel>,
+    #[serde(rename = "delegationModel", default, skip_serializing_if = "Option::is_none")]
+    pub delegation_model: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5776,6 +5815,8 @@ pub struct ModelInfo {
     pub compatibility: Option<ModelCompatibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6605,6 +6646,14 @@ VoiceTransportType {
 }
 }
 
+literal_enum! {
+/// `VoiceDataChannel`
+VoiceDataChannel {
+    PreNegotiated => "pre-negotiated",
+    InBand => "in-band",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VoiceModel {
     pub model: String,
@@ -6612,6 +6661,8 @@ pub struct VoiceModel {
     pub engine: String,
     pub provider: String,
     pub transports: Vec<VoiceTransportType>,
+    #[serde(rename = "dataChannel", default, skip_serializing_if = "Option::is_none")]
+    pub data_channel: Option<VoiceDataChannel>,
     pub available: bool,
 }
 
@@ -14223,6 +14274,8 @@ pub struct ConfigEntryDocumentInfoProvidersValueModelsValue {
     pub compatibility: Option<ModelCompatibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ConfigModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
