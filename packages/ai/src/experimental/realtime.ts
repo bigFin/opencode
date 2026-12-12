@@ -20,8 +20,6 @@ export type RealtimeTransport =
 
 export type RealtimeSession = Readonly<Record<string, unknown>>
 
-export type RealtimeAuth = "ephemeral" | "none" | "direct"
-
 export type RealtimeDataChannel = "pre-negotiated" | "in-band"
 
 export interface RealtimeConnectInput {
@@ -55,7 +53,7 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
   const resolved = input.engine
   if (!resolved.transports.some((type) => type === input.transport.type))
     return yield* invalidRequest(`${input.model} only supports ${resolved.transports.join(", ")} transport`)
-  const session = applyDelegationModel({ ...input.session, model: input.model }, input.delegationModel)
+  const session = { ...input.session, model: input.model }
 
   switch (resolved.id) {
     case "openai-live": {
@@ -68,11 +66,12 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
           ? { type: "webrtc" as const, sdp: input.transport.sdp }
           : input.transport
       const baseURL = normalizeBaseURL(input.baseURL ?? OPENAI_BASE_URL)
+      const liveSession = applyDelegationModel(session, input.delegationModel)
       const data = yield* post(
         resolved.id,
         `${baseURL}/live/sessions`,
         input.apiKey,
-        { session, transport },
+        { session: liveSession, transport },
         LiveSessionResponse,
         { headers: input.headers, timeout: input.timeout },
       )

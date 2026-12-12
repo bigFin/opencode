@@ -109,12 +109,6 @@ export const Cost = Schema.Struct({
   }),
 }).annotate({ identifier: "Model.Cost" })
 
-/** How a realtime model authenticates its WebSocket session: mint an ephemeral token, send no key, or pass the configured key directly. */
-export const RealtimeAuth = Schema.Literals(["ephemeral", "none", "direct"]).annotate({
-  identifier: "Model.RealtimeAuth",
-})
-export type RealtimeAuth = typeof RealtimeAuth.Type
-
 /** How a GPT-Live WebRTC call opens its `oai-events` data channel: pre-negotiated stream ID 4 (`dcid: 4`, default) or standard in-band DCEP (`in-band`, required by Azure Foundry). */
 export const RealtimeDataChannel = Schema.Literals(["pre-negotiated", "in-band"]).annotate({
   identifier: "Model.RealtimeDataChannel",
@@ -126,7 +120,6 @@ export interface Realtime extends Schema.Schema.Type<typeof Realtime> {}
 export const Realtime = Schema.Struct({
   protocol: Schema.String,
   transports: Schema.Array(Schema.Literals(["webrtc", "websocket"])).pipe(optional),
-  auth: RealtimeAuth.pipe(optional),
   dataChannel: RealtimeDataChannel.pipe(optional),
   delegationModel: Schema.String.pipe(optional),
 }).annotate({ identifier: "Model.Realtime" })

@@ -27157,9 +27157,6 @@
               "enum": ["webrtc", "websocket"]
             }
           },
-          "auth": {
-            "$ref": "#/components/schemas/Model.RealtimeAuth"
-          },
           "dataChannel": {
             "$ref": "#/components/schemas/Model.RealtimeDataChannel"
           },
@@ -27169,10 +27166,6 @@
         },
         "required": ["protocol"],
         "additionalProperties": false
-      },
-      "Model.RealtimeAuth": {
-        "type": "string",
-        "enum": ["ephemeral", "none", "direct"]
       },
       "Model.RealtimeDataChannel": {
         "type": "string",
@@ -32815,14 +32808,7 @@
             }
           },
           "dataChannel": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/VoiceDataChannel"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/VoiceDataChannel"
           },
           "available": {
             "type": "boolean"

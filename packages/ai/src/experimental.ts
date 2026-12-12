@@ -14,7 +14,6 @@ export type {
 } from "./experimental/extraction.js"
 export { Realtime } from "./experimental/realtime.js"
 export type {
-  RealtimeAuth,
   RealtimeConnectInput,
   RealtimeDataChannel,
   RealtimeEngine,

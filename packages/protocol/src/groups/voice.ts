@@ -1,3 +1,4 @@
+import { optional } from "@opencode/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { InvalidRequestError, LocationNotFoundError, ServiceUnavailableError } from "../errors.js"
@@ -16,7 +17,7 @@ export const VoiceModel = Schema.Struct({
   engine: Schema.String,
   provider: Schema.String,
   transports: Schema.Array(VoiceTransportType),
-  dataChannel: Schema.optional(VoiceDataChannel),
+  dataChannel: VoiceDataChannel.pipe(optional),
   available: Schema.Boolean,
 }).annotate({ identifier: "VoiceModel" })
 

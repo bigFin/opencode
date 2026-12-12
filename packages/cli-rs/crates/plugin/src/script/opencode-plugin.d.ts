@@ -2734,12 +2734,9 @@ declare module "opencode:plugin" {
   export type ModelRealtime = {
     protocol: string
     transports?: Array<"webrtc" | "websocket">
-    auth?: ModelRealtimeAuth
     dataChannel?: ModelRealtimeDataChannel
     delegationModel?: string
   }
-
-  export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
 
   export type ModelRealtimeDataChannel = "pre-negotiated" | "in-band"
 
@@ -4469,7 +4466,7 @@ declare module "opencode:plugin" {
     engine: string
     provider: string
     transports: VoiceTransportType[]
-    dataChannel?: VoiceDataChannel | null
+    dataChannel?: VoiceDataChannel
     available: boolean
   }
 

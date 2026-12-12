@@ -414,9 +414,10 @@ it.effect("offers hosted GPT-Live only while its config leaves it on, at the URL
   }),
 )
 
-it.effect("routes configured Azure GPT-Live deployments by qualified ID without hijacking bare Console IDs", () =>
+it.effect("routes configured Azure GPT-Live deployments by qualified ID without regressing legacy Console defaults", () =>
   Effect.gen(function* () {
     const azureSecret = "az-dummy-secret-value-never-leak"
+    keys.AZ_INSIGHTS_CA_KEY = azureSecret
     const azureProvider: Provider.Info = {
       id: Provider.ID.make("azure-canadacentral"),
       name: "Azure AI Foundry Regional",
@@ -424,7 +425,6 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
       package: "@opencode/ai/providers/openai",
       settings: {
         baseURL: "https://insights-ca.services.ai.azure.com/openai/v1",
-        apiKey: azureSecret,
       },
     }
     const aliasedAzure: Model.Info = {
@@ -440,7 +440,6 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
       },
       settings: {
         baseURL: "https://insights-ca.services.ai.azure.com/openai/v1",
-        apiKey: azureSecret,
       },
     }
     const nativeAzureProvider: Provider.Info = {
@@ -459,25 +458,36 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
         dataChannel: "in-band",
       },
     }
-    const missingEndpointProvider: Provider.Info = {
-      id: Provider.ID.make("custom-missing-url"),
-      name: "Broken Custom",
+    const canonicalInheritedProvider: Provider.Info = {
+      id: Provider.ID.make("custom-canonical-no-url"),
+      canonical: Provider.ID.openai,
+      name: "Custom Without Explicit Endpoint",
       activation: "enabled",
       package: "@opencode/ai/providers/openai",
-      settings: { apiKey: "must-not-go-to-openai" },
     }
-    const missingEndpointModel: Model.Info = {
-      ...Model.Info.default(Provider.ID.make("custom-missing-url"), Model.ID.make("gpt-live-1")),
+    const canonicalInheritedModel: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("custom-canonical-no-url"), Model.ID.make("gpt-live-1")),
+      canonical: Provider.ID.openai,
       type: "realtime",
-      name: "Broken Custom Live",
+      name: "Inherited OpenAI Host Must Not Leak Key",
       realtime: { protocol: "openai-live", dataChannel: "in-band" },
+      settings: { baseURL: "https://api.openai.com/v1" },
+    }
+    const webrtcOnlyRealtime: Model.Info = {
+      ...Model.Info.default(Provider.ID.make("azure-canadacentral"), Model.ID.make("rt-webrtc-only")),
+      type: "realtime",
+      name: "Realtime WebRTC Only",
+      realtime: { protocol: "openai-realtime", transports: ["webrtc"] },
+      settings: { baseURL: "https://insights-ca.services.ai.azure.com/openai/v1" },
     }
 
-    const models = [...onModels, aliasedAzure, nativeAzureModel, missingEndpointModel]
-    const providers = [azureProvider, nativeAzureProvider, missingEndpointProvider]
+    const models = [...onModels, aliasedAzure, nativeAzureModel, canonicalInheritedModel, webrtcOnlyRealtime]
+    const providers = [azureProvider, nativeAzureProvider, canonicalInheritedProvider]
     const connections: Partial<Record<string, Integration.Info["connections"]>> = {
       opencode: [credential("console", "oauth")],
+      "azure-canadacentral": [{ type: "env", name: "AZ_INSIGHTS_CA_KEY" }],
       azure: [credential("active", "key")],
+      "custom-canonical-no-url": [credential("stored", "key")],
     }
 
     const discovered = yield* Effect.flatMap(Voice.Service, (voice) => voice.models()).pipe(
@@ -500,9 +510,14 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
     )
 
     expect(JSON.stringify(discovered)).not.toContain(azureSecret)
-    expect(JSON.stringify(discovered)).not.toContain("must-not-go-to-openai")
-    expect(discovered.default).toBe("azure-canadacentral/live-voice-alias")
-    expect(discovered.models[0]).toEqual({
+    // Built-in Console remains default so unmodified legacy clients do not regress onto an in-band offer.
+    expect(discovered.default).toBe("gpt-live-1")
+    expect(discovered.models[0]).toMatchObject({
+      model: "gpt-live-1",
+      provider: "opencode",
+      available: true,
+    })
+    expect(discovered.models.find((item) => item.model === "azure-canadacentral/live-voice-alias")).toEqual({
       model: "azure-canadacentral/live-voice-alias",
       name: "GPT-Live 1 (Azure Canada Central)",
       engine: "openai-live",
@@ -515,12 +530,8 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
       dataChannel: "in-band",
       available: true,
     })
-    expect(discovered.models.find((item) => item.model === "custom-missing-url/gpt-live-1")).toMatchObject({
+    expect(discovered.models.find((item) => item.model === "custom-canonical-no-url/gpt-live-1")).toMatchObject({
       available: false,
-    })
-    expect(discovered.models.find((item) => item.model === "gpt-live-1")).toMatchObject({
-      provider: "opencode",
-      available: true,
     })
 
     const requests: HttpClientRequest.HttpClientRequest[] = []
@@ -557,21 +568,37 @@ it.effect("routes configured Azure GPT-Live deployments by qualified ID without 
       transport: { type: "webrtc", sdp: "v=0" },
     })
 
-    // Rejecting dcid for an in-band model must fail before making any upstream request.
+    // Rejecting dcid or a disabled transport must fail BEFORE resolving credentials or making any HTTP request.
+    const mustNotResolve: Integration.Interface["connection"]["resolve"] = () =>
+      Effect.die("credential resolved despite invalid request")
     const dcidErr = yield* start("azure-canadacentral/live-voice-alias", connections, requests, models, providers, {
       transport: { type: "webrtc", sdp: "v=0", dcid: 4 },
+      resolve: mustNotResolve,
     }).pipe(Effect.flip)
     expect(dcidErr._tag).toBe("Voice.InvalidRequestError")
+
+    const disabledTransportErr = yield* start(
+      "azure-canadacentral/rt-webrtc-only",
+      connections,
+      requests,
+      models,
+      providers,
+      {
+        transport: { type: "websocket" },
+        resolve: mustNotResolve,
+      },
+    ).pipe(Effect.flip)
+    expect(disabledTransportErr._tag).toBe("Voice.InvalidRequestError")
     expect(requests).toHaveLength(3)
 
-    // Missing endpoint on a custom provider must fail cleanly and never reach api.openai.com.
-    const missingErr = yield* start("custom-missing-url/gpt-live-1", connections, requests, models, providers, {
+    // Custom provider with canonical: "openai" and no explicit URL must never send its key to api.openai.com.
+    const inheritedErr = yield* start("custom-canonical-no-url/gpt-live-1", connections, requests, models, providers, {
       transport: { type: "webrtc", sdp: "v=0" },
     }).pipe(Effect.flip)
-    expect(missingErr._tag).toBe("Voice.UnavailableError")
+    expect(inheritedErr._tag).toBe("Voice.UnavailableError")
     expect(requests).toHaveLength(3)
 
-    // A failing stored connection must not silently fall back to settings.apiKey or Console.
+    // A failing stored connection must not silently fall back to Console or another key.
     const resolveErr = yield* start(
       "azure-canadacentral/live-voice-alias",
       { ...connections, "azure-canadacentral": [credential("broken", "key")] },

@@ -5642,15 +5642,6 @@ ModelRealtimeTransportsItem {
 }
 
 literal_enum! {
-/// `Model.RealtimeAuth`
-ModelRealtimeAuth {
-    Ephemeral => "ephemeral",
-    None => "none",
-    Direct => "direct",
-}
-}
-
-literal_enum! {
 /// `Model.RealtimeDataChannel`
 ModelRealtimeDataChannel {
     PreNegotiated => "pre-negotiated",
@@ -5663,8 +5654,6 @@ pub struct ModelRealtime {
     pub protocol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transports: Option<Vec<ModelRealtimeTransportsItem>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth: Option<ModelRealtimeAuth>,
     #[serde(rename = "dataChannel", default, skip_serializing_if = "Option::is_none")]
     pub data_channel: Option<ModelRealtimeDataChannel>,
     #[serde(rename = "delegationModel", default, skip_serializing_if = "Option::is_none")]
@@ -6669,8 +6658,8 @@ pub struct VoiceModel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalVoiceModelsOutput {
     pub models: Vec<VoiceModel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub default: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

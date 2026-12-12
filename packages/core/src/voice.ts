@@ -112,16 +112,18 @@ export const layer = Layer.effect(
         if (!cfg) continue
         const engine = Realtime.engines.find((item) => item.id === cfg.protocol)
         if (!engine) continue
-        configuredModels.add(model)
         const providerInfo = providerByID.get(model.providerID)
         const transports = resolveTransports(engine, cfg.transports)
         const integrationID = providerInfo?.integrationID ?? model.providerID
         const methods = integrationID === openCodeLive.provider ? ["key", "oauth"] : ["key"]
         const connection = yield* findConnection(integrationID, methods)
-        const endpoint = configuredEndpoint(model, providerInfo)
-        const hasKey = connection !== undefined || configuredKey(model, providerInfo) !== undefined
+        const endpoint = configuredEndpoint(engine, model, providerInfo)
         const needsExplicitEndpoint = model.providerID !== engine.provider
-        const available = transports.length > 0 && hasKey && (!needsExplicitEndpoint || endpoint !== undefined)
+        const available = transports.length > 0 && connection !== undefined && (!needsExplicitEndpoint || endpoint !== undefined)
+        // Only register as a qualified custom offer when this model is not already a built-in provider's bare voice.
+        if (model.providerID !== engine.provider && model.providerID !== openCodeLive.provider) {
+          configuredModels.add(model)
+        }
         configuredOffers.push({
           engine,
           provider: model.providerID,
@@ -181,9 +183,11 @@ export const layer = Layer.effect(
         ),
       )
 
+      // Keep built-in pre-negotiated offers ahead of in-band custom offers so unmodified legacy clients retain their
+      // working default when both Console/OpenAI and an in-band provider like Azure are configured.
       return [
-        ...configuredOffers.filter((item) => item.info.available),
         ...builtIns.flat(),
+        ...configuredOffers.filter((item) => item.info.available),
         ...configuredOffers.filter((item) => !item.info.available),
       ]
     })
@@ -202,17 +206,23 @@ export const layer = Layer.effect(
           message: `Unsupported voice model: ${input.model}. This server lists ${list.map((item) => item.info.model).join(", ") || "none"}.`,
         })
 
+      // Validate transport and data-channel compatibility BEFORE resolving credentials or hitting upstream.
+      if (!offer.info.transports.includes(input.transport.type))
+        return yield* new InvalidRequestError({
+          message: `${input.model} only supports ${offer.info.transports.join(", ") || "no"} transport`,
+        })
+      if (offer.info.dataChannel === "in-band" && input.transport.type === "webrtc" && input.transport.dcid !== undefined)
+        return yield* new InvalidRequestError({
+          message:
+            "This voice model requires in-band WebRTC data channel negotiation (dcid is not supported); please update your OpenCode client.",
+        })
+
       const engine = offer.engine
       const credential = offer.connection
         ? yield* integrations.connection
             .resolve(offer.connection)
             .pipe(Effect.mapError((error) => new UnavailableError({ service: offer.provider, message: error.message })))
-        : offer.custom
-          ? (() => {
-              const key = configuredKey(offer.model, offer.providerInfo)
-              return key ? Credential.Key.make({ type: "key", key }) : undefined
-            })()
-          : undefined
+        : undefined
 
       const access =
         credential &&
@@ -263,14 +273,17 @@ const openCodeLive = { provider: "opencode" } as const
 
 const resourceNamePattern = /^[a-zA-Z0-9-]+$/
 
+const builtInDefaultHosts: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  xai: "https://api.x.ai/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta",
+}
+
 const nonEmptyString = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : undefined
 }
-
-const configuredKey = (model: Model.Info | undefined, provider: Provider.Info | undefined) =>
-  nonEmptyString(model?.settings?.apiKey) ?? nonEmptyString(provider?.settings?.apiKey)
 
 const azureResourceEndpoint = (resourceName: string | undefined) =>
   resourceName && resourceNamePattern.test(resourceName)
@@ -278,16 +291,26 @@ const azureResourceEndpoint = (resourceName: string | undefined) =>
     : undefined
 
 const configuredEndpoint = (
+  engine: RealtimeEngine,
   model: Model.Info | undefined,
   provider: Provider.Info | undefined,
   credential?: Credential.Value,
 ) => {
-  const explicit = nonEmptyString(model?.settings?.baseURL) ?? nonEmptyString(provider?.settings?.baseURL)
+  const providerURL = nonEmptyString(provider?.settings?.baseURL)
+  const modelURL = nonEmptyString(model?.settings?.baseURL)
+  const isCustomProvider = model !== undefined && model.providerID !== engine.provider
+  const defaultHost = builtInDefaultHosts[engine.provider]
+  // Prevent a custom provider with `canonical: "openai"` and no explicit endpoint from inheriting api.openai.com.
+  const explicitModelURL =
+    modelURL && (!isCustomProvider || providerURL !== undefined || modelURL.replace(/\/+$/, "") !== defaultHost)
+      ? modelURL
+      : undefined
+  const explicit = explicitModelURL ?? providerURL
   if (explicit) return explicit
   const resource =
+    nonEmptyString(credential?.metadata?.resourceName) ??
     nonEmptyString(model?.settings?.resourceName) ??
-    nonEmptyString(provider?.settings?.resourceName) ??
-    nonEmptyString(credential?.metadata?.resourceName)
+    nonEmptyString(provider?.settings?.resourceName)
   return azureResourceEndpoint(resource)
 }
 
@@ -298,7 +321,7 @@ const resolveTransports = (
   configured === undefined ? engine.transports : engine.transports.filter((item) => configured.includes(item))
 
 const customSessionAccess = (offer: Offer, credential: Credential.Value) => {
-  const baseURL = configuredEndpoint(offer.model, offer.providerInfo, credential)
+  const baseURL = configuredEndpoint(offer.engine, offer.model, offer.providerInfo, credential)
   if (offer.provider !== offer.engine.provider && baseURL === undefined) return undefined
   const headers = offer.model?.headers
   if (offer.provider === openCodeLive.provider) {
@@ -320,7 +343,7 @@ const customSessionAccess = (offer: Offer, credential: Credential.Value) => {
 }
 
 const missingCustomMessage = (offer: Offer) =>
-  `Voice model "${offer.info.model}" needs an API key and endpoint configured for provider "${offer.provider}".`
+  `Voice model "${offer.info.model}" needs an API key (stored key or provider env variable) and endpoint configured for provider "${offer.provider}".`
 
 /**
  * What a credential starts a session with: a provider's API key on its own API, or an OpenCode Console API key or

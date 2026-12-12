@@ -297,10 +297,11 @@ test("a rejected session.update keeps the live call open", async () => {
   expect(result.peer.channel.sent.at(-1)).toEqual({ type: "response.create", event_id: "del_1_4" })
 })
 
-test("in-band dataChannel models open oai-events in-band and omit dcid while default keeps pre-negotiated id 4", async () => {
+test("in-band dataChannel models are preferred over built-ins, open oai-events in-band, and omit dcid while default keeps pre-negotiated id 4", async () => {
   const inBand = open(() =>
     Promise.resolve({
       models: [
+        { ...live, model: "gpt-live-1.1", provider: "opencode" },
         {
           ...live,
           model: "azure-canadacentral/gpt-live-1",
@@ -314,6 +315,7 @@ test("in-band dataChannel models open oai-events in-band and omit dcid while def
   void inBand.transport.join({ id: "ses_1" }, "")
   await settle()
 
+  expect(inBand.session.mock.calls[0][0].model).toBe("azure-canadacentral/gpt-live-1")
   expect(inBand.peer.dataChannelCalls).toEqual([{ label: "oai-events", init: { ordered: true } }])
   expect(inBand.session.mock.calls[0][0].transport).toEqual({ type: "webrtc", sdp: "v=0 offer" })
   expect("dcid" in inBand.session.mock.calls[0][0].transport).toBe(false)

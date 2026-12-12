@@ -235,8 +235,6 @@ export type ModelCacheFormat = "anthropic" | "alibaba"
 
 export type ModelMediaInput = "assets" | "state" | "root"
 
-export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
-
 export type ModelRealtimeDataChannel = "pre-negotiated" | "in-band"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
@@ -916,7 +914,6 @@ export type ProviderCompatibility = {
 export type ModelRealtime = {
   protocol: string
   transports?: Array<"webrtc" | "websocket">
-  auth?: ModelRealtimeAuth
   dataChannel?: ModelRealtimeDataChannel
   delegationModel?: string
 }
@@ -1007,7 +1004,7 @@ export type VoiceModel = {
   engine: string
   provider: string
   transports: Array<VoiceTransportType>
-  dataChannel?: VoiceDataChannel | undefined
+  dataChannel?: VoiceDataChannel
   available: boolean
 }
 
@@ -2637,7 +2634,7 @@ export type GenerateDecisionAnswer =
   | GenerateScoreAnswer
   | GenerateErrorAnswer
 
-export type VoiceModelsResponse = { data: { models: Array<VoiceModel>; default?: string | undefined } }
+export type VoiceModelsResponse = { data: { models: Array<VoiceModel>; default?: string | null } }
 
 export type VoiceSessionResponse = { data: { transport: VoiceTransport } }
 

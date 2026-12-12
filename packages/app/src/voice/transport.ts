@@ -248,10 +248,15 @@ export class VoiceTransport {
 
     if (this.abort.signal.aborted) return
 
-    // The server lists models in priority order (explicitly configured models first, then newest built-ins).
-    const live = offered.models.find(
+    // Prefer an explicitly configured custom/in-band GPT-Live model when available; otherwise pick the newest built-in.
+    const candidates = offered.models.filter(
       (model) => model.engine === "openai-live" && model.available && model.transports.includes("webrtc"),
     )
+
+    const live =
+      candidates.find(
+        (model) => model.dataChannel === "in-band" || (model.provider !== "openai" && model.provider !== "opencode"),
+      ) ?? candidates[0]
 
     if (!live) return this.dispatch({ type: "step.failed", step: "offer", reason: "unavailable" })
 

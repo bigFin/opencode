@@ -226,6 +226,47 @@ describe("experimental Realtime", () => {
     ),
   )
 
+  it.effect("leaves client delegation and non-Live protocols untouched by delegationModel", () =>
+    Effect.gen(function* () {
+      yield* Realtime.connect({
+        engine: Realtime.engines[0],
+        model: "gpt-live-1",
+        apiKey: Redacted.make("azure-key"),
+        baseURL: "https://example-resource.openai.azure.com/openai/v1",
+        dataChannel: "in-band",
+        delegationModel: "gpt-6.2-sol",
+        session: { delegation: { type: "client" } },
+        transport: { type: "webrtc", sdp: "v=0" },
+      })
+      yield* Realtime.connect({
+        engine: Realtime.engines[1],
+        model: "gpt-realtime-2.1",
+        apiKey: Redacted.make("sk-openai"),
+        delegationModel: "gpt-6.2-sol",
+        session: { delegation: { type: "responses", responses: { model: "gpt-6.1-sol" } } },
+        transport: { type: "websocket" },
+      })
+    }).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const req = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            const body = JSON.parse(input.text)
+            if (req.url.endsWith("/live/sessions")) {
+              expect(body.session).toEqual({ model: "gpt-live-1", delegation: { type: "client" } })
+              return input.respond(JSON.stringify({ session: { id: "s1" }, transport: { sdp: "v=0 answer" } }))
+            }
+            expect(body.session).toEqual({
+              model: "gpt-realtime-2.1",
+              delegation: { type: "responses", responses: { model: "gpt-6.1-sol" } },
+            })
+            return input.respond(JSON.stringify({ value: "ek_1", expires_at: 1760000060 }))
+          }),
+        ),
+      ),
+    ),
+  )
+
   it.effect("rejects explicit dcid for in-band GPT-Live sessions before network I/O", () =>
     Effect.gen(function* () {
       const error = yield* Realtime.connect({
