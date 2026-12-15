@@ -44,6 +44,7 @@ const WINDOW_BLUR: CloseTabGuardEvent = { type: "window.blur" }
 
 type SessionCommandSource = {
   workspace: Pick<SessionModel["workspace"], "directory">
+  external: SessionModel["external"]
   identity: SessionModel["identity"]
   data: Pick<SessionModel["data"], "info">
   history: Pick<SessionModel["history"], "visibleUserMessages">
@@ -565,6 +566,13 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const sessionCmds = () => [
     ...externalSessionCommand(external(), language.t("command.session.external"), () => openDialog("external")).map(
       sessionCommand,
+    ),
+    ...actions.session.external.commands().map((action) =>
+      sessionCommand({
+        ...action,
+        title: language.t(`command.${action.id}`),
+        description: action.id === "session.external.unbind" ? language.t("session.external.detach") : undefined,
+      }),
     ),
     sessionCommand({
       id: "session.new",
