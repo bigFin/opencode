@@ -27020,6 +27020,9 @@
           "package": {
             "type": "string"
           },
+          "acp": {
+            "type": "boolean"
+          },
           "settings": {
             "$ref": "#/components/schemas/Model.Settings"
           },

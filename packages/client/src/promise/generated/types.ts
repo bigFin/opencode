@@ -2808,6 +2808,7 @@ export type ModelInfo = {
   name: string
   compatibility?: ModelCompatibility
   package?: string
+  acp?: boolean
   settings?: ModelSettings
   headers?: { [x: string]: string }
   body?: { [x: string]: any }
