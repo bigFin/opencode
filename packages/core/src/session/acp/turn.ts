@@ -44,7 +44,7 @@ import {
   restorePendingSteer,
   unsentSteerKey,
 } from "./mapping.js"
-import { exitUnconfirmed, fenceExit, removeTargetIfOwned, type TargetLease, withTargetLease, withTargetLock } from "./external.js"
+import { exitUnconfirmed, fenceExit, type TargetLease, withTargetLease, withTargetLock } from "./external.js"
 import { snapshotScope } from "./snapshot.js"
 import { cancelled, output } from "./output.js"
 import { SessionAcpPermission } from "./permission.js"
@@ -287,7 +287,6 @@ export const make = Effect.gen(function* () {
     commands: () => ReadonlySet<string> | undefined
     closed: boolean
     closing?: Promise<PromiseSettledResult<void>>
-    external: boolean
     retiring?: boolean
     activeTurns: number
     retireAfterTurn?: boolean
@@ -506,7 +505,6 @@ export const make = Effect.gen(function* () {
     return binding.value
   }
   const preparePeer = async (options: {
-    workspaceID?: string
     sessionID: SessionSchema.ID
     backend: AcpBackend.Descriptor
     cwd: string
@@ -1003,7 +1001,6 @@ export const make = Effect.gen(function* () {
                 const tools = await input.backend.loadTools()
                 signal.throwIfAborted()
                 const { owner: selectedOwner, offset } = await preparePeer({
-                  workspaceID: currentSession?.location.workspaceID ?? self.workspaceID,
                   sessionID: input.sessionID,
                   backend: input.backend,
                   cwd: input.cwd,
@@ -2863,7 +2860,6 @@ export const make = Effect.gen(function* () {
                   saved,
                 })
                 const { owner, offset } = await preparePeer({
-                  workspaceID: currentSession?.location.workspaceID ?? self.workspaceID,
                   sessionID: input.sessionID,
                   backend: input.backend,
                   cwd: input.cwd,

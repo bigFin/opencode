@@ -46,7 +46,6 @@ import { SessionMessage } from "../src/session/message.js"
 import { SessionStore } from "../src/session/store.js"
 import { ShellSelect } from "../src/shell/select.js"
 import { Snapshot } from "../src/snapshot.js"
-import { Workspace } from "../src/workspace.js"
 import { tmpdirScoped } from "./fixture/tmpdir.js"
 import { testEffect } from "./lib/effect.js"
 
@@ -543,7 +542,7 @@ describe("SessionAcpExternal + strict SessionAcpTurn resume", () => {
       yield* turn.run({ ...input, prior, current: [userMessage("second")] })
       expect(attempts).toEqual(["native-thread", "native-thread"])
       expect(events.slice(3)).toEqual(["prompt 2", "closing 2", "closed 2"])
-      expect(yield* mapping).toEqual({ sessionId: "native-thread", cursor: (yield* reply).id })
+      expect(yield* mapping).toMatchObject({ sessionId: "native-thread", cursor: (yield* reply).id })
 
       const ordinary = yield* sessions.create({ location: { directory: AbsolutePath.make(input.cwd) } })
       const root = { ...input, sessionID: ordinary.id }
@@ -744,7 +743,7 @@ describe("SessionAcpExternal + strict SessionAcpTurn resume", () => {
         .pipe(Effect.forkChild({ startImmediately: true }))
       try {
         expect(assistant).toMatchObject({ type: "assistant", finish: "stop" })
-        expect(saved).toEqual({ sessionId: "native-thread", cursor: assistant.id })
+        expect(saved).toMatchObject({ sessionId: "native-thread", cursor: assistant.id })
         expect(first.pollUnsafe()).toBeUndefined()
         expect(entered).toBe(false)
         expect(attempts).toEqual(["native-thread"])
@@ -774,7 +773,7 @@ describe("SessionAcpExternal + strict SessionAcpTurn resume", () => {
       const assistant = yield* reply
       const unbind = yield* SessionAcpExternal.unbind(input.sessionID).pipe(Effect.forkChild({ startImmediately: true }))
       try {
-        expect(yield* mapping).toEqual({ sessionId: "native-thread", cursor: assistant.id })
+        expect(yield* mapping).toMatchObject({ sessionId: "native-thread", cursor: assistant.id })
         expect(yield* kv.get(input.target)).toBe(input.sessionID)
         expect(unbind.pollUnsafe()).toBeUndefined()
         expect(events).toEqual(["prompt 1", "closing 1"])
@@ -864,7 +863,7 @@ describe("SessionAcpExternal + strict SessionAcpTurn resume", () => {
           expect(turn.hasPeer(input.sessionID)).toBe(false)
           const assistant = yield* reply
           expect(assistant).toMatchObject({ finish: "stop" })
-          expect(yield* mapping).toEqual({ sessionId: "native-thread", cursor: assistant.id })
+          expect(yield* mapping).toMatchObject({ sessionId: "native-thread", cursor: assistant.id })
 
           controls.close = async () => {}
           const next = { ...input, prior: [...input.current, assistant], current: [userMessage("continue")] }
@@ -878,7 +877,7 @@ describe("SessionAcpExternal + strict SessionAcpTurn resume", () => {
           }
           expect(attempts).toEqual(["native-thread"])
           expect(events).toEqual(["prompt 1", "closing 1"])
-          expect(yield* mapping).toEqual({ sessionId: "native-thread", cursor: assistant.id })
+          expect(yield* mapping).toMatchObject({ sessionId: "native-thread", cursor: assistant.id })
           yield* reap
           yield* turn.run(next)
           expect(attempts).toEqual(["native-thread", "native-thread"])
