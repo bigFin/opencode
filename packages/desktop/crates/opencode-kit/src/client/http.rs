@@ -281,6 +281,8 @@ impl Server {
                 self.dress_with_limit(a.head(url), headers, timeout, limit)
             }),
             ("DELETE", None) => self.dress_write(a.delete(url), headers, timeout).call(),
+            // Explicitly empty POSTs have no JSON entity. None retains the legacy {} default.
+            ("POST", Some(b @ [])) => self.dress_write(a.post(url), headers, timeout).send(b),
             ("DELETE", Some(b)) => self.dress_write(a.delete(url).force_send_body(), headers, timeout).header("Content-Type", "application/json").send(b),
             ("PATCH", b) => self.dress_write(a.patch(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
             ("PUT", b) => self.dress_write(a.put(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
@@ -291,6 +293,7 @@ impl Server {
             ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call_async().await,
             ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call_async().await,
             ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call_async().await,
+            ("POST", Some(b @ [])) => self.dress_with_limit(a.post(url), headers, timeout, limit).send_async(b).await,
             ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send_async(b).await,
             ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
             ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
@@ -661,20 +664,24 @@ impl Answer {
 
     /// A redirect or an error status as the error it is; `None` for a 2xx.
     fn refusal(&self, method: &'static str, path: &str) -> Option<WireError> {
-        let mut session_not_found = false;
         let kind = match self.status {
             200..=299 => return None,
             300..=399 => WireKind::Redirected { status: self.status, location: self.location.clone() },
             400.. => {
-                let (tag, message, is_snf) = explanation(&self.content_type, &self.body);
-                session_not_found = self.status == 404 && is_snf;
-                WireKind::Status { status: self.status, tag, message }
+                let explanation = explanation(&self.content_type, &self.body);
+                let kind = WireKind::Status {
+                    status: self.status,
+                    tag: explanation.tag,
+                    message: explanation.message,
+                };
+                let mut err = WireError::new(method, path, kind);
+                err.set_session_not_found(self.status == 404 && explanation.session_not_found);
+                err.field = explanation.field;
+                return Some(err);
             }
             _ => WireKind::NotOpenCode { status: self.status, what: "an informational answer".into() },
         };
-        let mut err = WireError::new(method, path, kind);
-        err.set_session_not_found(session_not_found);
-        Some(err)
+        Some(WireError::new(method, path, kind))
     }
 
     /// Decodes a 2xx JSON body directly with `decode` (or `T::default()` on empty `204` / empty JSON).

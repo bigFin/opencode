@@ -648,7 +648,7 @@ fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize
     let cold_bytes = s.cold().map_or(0, |c| {
         let rare_bytes = c.rare.as_deref().map_or(0, |r| {
             size_of::<SessionRare>()
-                .saturating_add(r.revert.as_deref().map_or(0, str::len))
+                .saturating_add(r.revert.as_deref().map_or(0, str::len) + r.workspace_id.as_deref().map_or(0, str::len))
                 .saturating_add(r.custom_outcome.as_deref().map_or(0, str::len))
                 .saturating_add(r.fork_source.heap_bytes(seen_bytes))
         });

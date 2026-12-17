@@ -439,6 +439,8 @@ pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     trim_restore(s, mode);
     trim_catalog(s, mode);
     trim_home_project_sessions(s, mode);
+    crate::external_sessions::sweep(s);
+    crate::session::external_history::sweep(s);
 }
 
 fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {

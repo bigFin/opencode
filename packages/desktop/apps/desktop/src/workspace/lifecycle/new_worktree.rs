@@ -379,8 +379,19 @@ impl Feature<App> for WorkspaceToolsFeature {
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
             .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)
+            .register_slot(&crate::external_sessions::EXTERNAL_SESSIONS)
+            .register_slot(&crate::session::external_history::EXTERNAL_HISTORY)
             .register_slot(&crate::rune_mcp::RUNE_MCP)
             .register_slot(&crate::rune_mcp::RUNE_MCP_STAMP);
+        builder.add_command(
+            CommandEntry::<App>::new(
+                "home.all_sessions",
+                "All sessions",
+                crate::commands::order::ALL_SESSIONS,
+                crate::external_sessions::enter_all_sessions,
+            )
+            .when(App::live),
+        );
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.location.select",
@@ -418,6 +429,16 @@ impl Feature<App> for WorkspaceToolsFeature {
             crate::tick::stage::DERIVE_SEARCH,
             "workspace_tools.home_search",
             |s, _, tx| s.poll_home_search(tx),
+        );
+        builder.schedule(
+            crate::tick::stage::DERIVE_SEARCH,
+            "workspace_tools.external_sessions",
+            |s, _, tx| s.poll_external_sessions(tx),
+        );
+        builder.schedule(
+            crate::tick::stage::DERIVE_SEARCH,
+            "workspace_tools.external_history",
+            |s, _, tx| crate::session::external_history::poll(s, tx),
         );
         builder.schedule(
             crate::tick::stage::DERIVE_COMPOSER,

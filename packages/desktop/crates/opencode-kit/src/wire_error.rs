@@ -16,6 +16,8 @@ pub struct WireError {
     pub path: String,
     pub kind: WireKind,
     session_not_found: bool,
+    /// Rejected request field, not its value. Never included in Display.
+    pub(crate) field: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,11 +56,22 @@ pub const NOT_OPENCODE: &str = "not OpenCode's answer";
 
 impl WireError {
     pub fn new(method: &'static str, path: &str, kind: WireKind) -> WireError {
-        WireError { method, path: path.to_owned(), kind, session_not_found: false }
+        WireError {
+            method,
+            path: path.to_owned(),
+            kind,
+            session_not_found: false,
+            field: None,
+        }
     }
 
     pub(crate) fn set_session_not_found(&mut self, value: bool) {
         self.session_not_found = value;
+    }
+
+    /// The rejected field from a structured `InvalidRequestError`, when supplied.
+    pub fn invalid_request_field(&self) -> Option<&str> {
+        self.field.as_deref()
     }
 
     /// The HTTP status OpenCode answered with, when it refused.
@@ -382,10 +395,20 @@ fn is_session_not_found_json(v: &serde_json::Value) -> bool {
 /// servers and proxies in front of them use (`{error: {message}}`, `{data: {message}}`,
 /// `{message}`); a short plain-text body as it is. Also reports whether a JSON object body matches
 /// OpenCode's `SessionNotFoundError` schema (`_tag`, `sessionID`, `message`).
-pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>, bool) {
+#[derive(Default)]
+pub(crate) struct Explanation {
+    pub tag: Option<String>,
+    pub message: Option<String>,
+    pub session_not_found: bool,
+    pub field: Option<Box<str>>,
+}
+
+pub(crate) fn explanation(content_type: &str, body: &[u8]) -> Explanation {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]);
     if is_json(content_type) {
-        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else { return (None, None, false) };
+        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else {
+            return Explanation::default();
+        };
         let session_not_found = is_session_not_found_json(&v);
         let tag = v["_tag"].as_str().or_else(|| v["name"].as_str()).or_else(|| v["error"]["code"].as_str()).map(str::to_owned);
         let mut message = [&v["message"], &v["error"]["message"], &v["data"]["message"], &v["error"]]
@@ -402,11 +425,25 @@ pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, O
                 None => format!("Failed to load skill \"{skill}\""),
             });
         }
-        return (tag, message, session_not_found);
+        let field = if tag.as_deref() == Some("InvalidRequestError") {
+            v["field"].as_str().map(Box::from)
+        } else {
+            None
+        };
+        return Explanation {
+            tag,
+            message,
+            session_not_found,
+            field,
+        };
     }
     let plain = content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/plain"));
     let line = text.trim();
-    (None, (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n')).then(|| line.to_owned()), false)
+    Explanation {
+        message: (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n'))
+            .then(|| line.to_owned()),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn is_json(content_type: &str) -> bool {

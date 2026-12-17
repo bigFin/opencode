@@ -19,6 +19,8 @@ const SHRINK_CAPACITY: usize = 128;
 
 const SENSITIVE_PREFIXES: &[&str] = &[
     "/api/experimental/env-secret",
+    // Harness account switches need not change the HTTP authorization identity.
+    "/api/experimental/acp",
     "/api/credential",
     "/api/pair",
     "/api/fs/read",

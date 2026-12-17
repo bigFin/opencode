@@ -88,11 +88,23 @@ impl Group<'_> {
 pub(crate) use crate::home_search::HomeHold as Hold;
 
 impl App {
+    /// Whether Home's search bar filters the day-grouped list inline (Consolidated setting or
+    /// while the External sessions filter is active, so external results stay visible without
+    /// a floating dropdown covering the filter bar).
+    pub(crate) fn home_search_inline(&self) -> bool {
+        self.settings.home_search()
+            || self
+                .kernel
+                .slots
+                .get(&crate::external_sessions::EXTERNAL_SESSIONS)
+                .enabled
+    }
+
     /// Home's day groups for `selected` project (`groupSessions`); while Consolidated's inline
     /// search has text, its matches grouped the same way (`search.ts`'s `groups`), preserving
     /// Flow automation folding and hover-held order (`ours.md` §5.8).
     pub(crate) fn home_groups(&self, selected: Option<&Project>) -> Vec<Group<'_>> {
-        if self.settings.home_search() && !self.search.text.trim().is_empty() {
+        if self.home_search_inline() && !self.search.text.trim().is_empty() {
             return self.home_groups_in(self.home_search_results(selected));
         }
         self.home_groups_in(self.home_roots(selected).collect())

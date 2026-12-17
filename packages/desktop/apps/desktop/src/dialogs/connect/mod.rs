@@ -472,6 +472,8 @@ impl App {
                 self.turn_diffs.cancel_loading(key);
             }
         }
+        self.invalidate_external_sessions(key);
+        crate::session::external_history::invalidate(self, key);
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
             if self

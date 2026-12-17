@@ -379,6 +379,11 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
+        // Shared session rows are updated once, but each window owns its own history
+        // slot. Even a move back to the same location deletes the server snapshot.
+        if !sid.is_empty() && matches!(ty, "session.moved" | "session.metadata.updated") {
+            changed |= crate::session::external_history::on_session_event(self, ty, sid, data);
+        }
         if done.info {
             changed |= self.reconcile_child_tabs(tx.as_deref_mut());
         }

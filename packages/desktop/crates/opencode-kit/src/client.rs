@@ -5,8 +5,6 @@
 //! or a connect link (`Server::with_password`, pairing.rs), and only ever goes into the
 //! Authorization header.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -15,6 +13,7 @@ use serde_json::Value;
 use crate::model::{self, Delivery, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
+pub mod acp;
 mod automations;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod browser_rpc;
@@ -30,9 +29,13 @@ mod machine_files;
 pub mod mcp;
 mod media;
 mod mentions;
+#[cfg(not(target_arch = "wasm32"))]
+mod net;
 pub use media::MAX_MEDIA_BYTES;
 #[cfg(not(target_arch = "wasm32"))]
 pub use media::TempMediaFile;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use net::{connect_first_tcp, resolve_url_addrs};
 mod output_head;
 mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,6 +59,10 @@ pub mod web;
 mod wire;
 mod worker;
 
+pub use acp::{
+    AcpBackend, AcpEndpoint, AcpExternalSession, AcpOpenResult, AcpSessionList,
+    is_acp_endpoint_unsupported, parse_rfc3339_ms,
+};
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
 pub use downloads::{export_filename, save_download, set_download_dir};
 pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
@@ -135,93 +142,6 @@ pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
         None => format!("ws://{}", raw_base.trim_end_matches('/')),
     };
     Ok((ws_base, existing_query))
-}
-
-/// Resolves an `http(s)` or `ws(s)` URL's authority to deduplicated socket addresses, ordered
-/// IPv4-first with dual-stack loopback for exact `localhost` (without rewriting `*.localhost`).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_url_addrs(url: &str) -> Vec<SocketAddr> {
-    let Some((scheme, rest)) = url.trim().split_once("://") else { return Vec::new() };
-    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
-        443
-    } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
-        80
-    } else {
-        return Vec::new();
-    };
-    let Some(raw_auth) = rest.split(['/', '?', '#']).next() else { return Vec::new() };
-    let authority = raw_auth.rsplit_once('@').map_or(raw_auth, |(_, h)| h);
-    if authority.is_empty() {
-        return Vec::new();
-    }
-    let parse_port = |p: &str| -> Option<u16> {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u16>().ok()
-    };
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((h, after_close)) = after_open.split_once(']') else { return Vec::new() };
-        let Ok(v6) = h.parse::<Ipv6Addr>() else { return Vec::new() };
-        let port = if let Some(p) = after_close.strip_prefix(':') {
-            let Some(port) = parse_port(p) else { return Vec::new() };
-            port
-        } else if after_close.is_empty() {
-            default_port
-        } else {
-            return Vec::new();
-        };
-        return vec![SocketAddr::new(IpAddr::V6(v6), port)];
-    }
-    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
-        let Some(port) = parse_port(p) else { return Vec::new() };
-        if h.contains(':') {
-            return Vec::new();
-        }
-        (h, port)
-    } else {
-        (authority, default_port)
-    };
-    if host.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return vec![SocketAddr::new(ip, port)];
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return vec![
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
-        ];
-    }
-    let mut out = Vec::new();
-    if let Ok(iter) = (host, port).to_socket_addrs() {
-        for addr in iter {
-            if !out.contains(&addr) {
-                out.push(addr);
-            }
-        }
-    }
-    out.sort_by_key(|a| u8::from(a.is_ipv6()));
-    out
-}
-
-/// Connects to the first reachable address in `addrs` within `deadline`, splitting remaining time
-/// across attempts while giving each non-final attempt at least `min_slice` when time permits.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn connect_first_tcp(addrs: &[SocketAddr], deadline: Instant, min_slice: Duration) -> Option<TcpStream> {
-    for (idx, addr) in addrs.iter().enumerate() {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let left = (addrs.len() - idx).min(u32::MAX as usize) as u32;
-        let slice = if left > 1 { (rem / left).max(min_slice).min(rem) } else { rem };
-        if let Ok(tcp) = TcpStream::connect_timeout(addr, slice) {
-            return Some(tcp);
-        }
-    }
-    None
 }
 
 /// `data:<mime>;base64,<bytes>`.

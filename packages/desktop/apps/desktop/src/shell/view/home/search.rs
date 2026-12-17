@@ -1,11 +1,23 @@
 use super::*;
+use crate::external_sessions::{Scope, view_scope};
 
 // ---------------------------------------------------------------------------------------------
 // Home's session search (`HomeSessionSearch` in `home/sessions/view.tsx`): the field, and while
 // it has focus and text, its results in a floating panel that holds the field 6 in from its top.
 
 /// `h-9 rounded-[6px] py-1 ps-3 pe-2 gap-2`, `bg-layer-02/60`, `bg-layer-02` hovered or focused.
-pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool, scoped: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn field(
+    s: &App,
+    p: &Pal,
+    selected: Option<&model::Project>,
+    width: f32,
+    window_h: f32,
+    narrow: bool,
+    scoped: bool,
+    external_scope: Option<&Scope>,
+) -> El {
+    let external_scope = external_scope.cloned();
     let open = s.home_search_open();
     let open_search = open.then(|| {
         let results = s.home_search_results(selected);
@@ -53,12 +65,17 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                     s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).query_changed();
                 })
                 // The window's command keys first, as from the composer: Alt+Home back to the tab.
-                .on_input_key(|s: &mut App, ev, tx| {
+                .on_input_key(move |s: &mut App, ev, tx| {
                     crate::tab_hints::key_down(s, ev, tx);
                     if crate::keys::global(s, ev, tx) || crate::knobs::open_key(s, ev, tx) {
                         return true;
                     }
-                    let handled = s.home_search_key(ev, tx);
+                    let handled = (external::plain_enter(ev)
+                        && !s.search.is_composing()
+                        && external_scope
+                            .as_ref()
+                            .is_some_and(|scope| open_first_displayed(s, scope, tx)))
+                        || s.home_search_key(ev, tx);
                     if handled {
                         super::list::clear_home_search_pending(s);
                     }
@@ -66,7 +83,11 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 }),
         );
     if !s.search.text.is_empty() {
-        let (size, glyph) = if s.settings.home_search() { (24.0, 16.0) } else { (20.0, 20.0) };
+        let (size, glyph) = if s.home_search_inline() {
+            (24.0, 16.0)
+        } else {
+            (20.0, 20.0)
+        };
         field = field.child(
             row()
                 .key("search-clear")
@@ -95,6 +116,61 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
         return root.child(field);
     };
     root.child(panel(s, p, selected, &results, active.as_deref(), width, window_h, narrow)).child(field)
+}
+
+/// Follow the actual day list, not the native search index (which can rank hidden matches first).
+fn open_first_displayed(s: &mut App, scope: &Scope, tx: &mut Tx) -> bool {
+    use opencode_servers::home_load::ListView;
+    if view_scope(s).as_ref() != Some(scope)
+        || !matches!(crate::projects::home::list_view(s), ListView::Ready { .. })
+    {
+        return true;
+    }
+    let (external, _) = external::bucketed_entries(s, Some(scope));
+    if external::backend_filter(s, Some(scope)).is_some() {
+        let entry = external.iter().flatten().next().map(|&entry| entry.clone());
+        if let Some(entry) = entry {
+            s.open_external_entry(scope, &entry, false, tx);
+        }
+        return true;
+    }
+    if s.search.text.trim().is_empty() {
+        return false;
+    }
+    let groups = s.home_groups(s.home_selected());
+    let show_folds = s
+        .kernel
+        .slots
+        .get(&crate::restore::RESTORE)
+        .inbox
+        .home_automations;
+    for (day, entries) in external.iter().enumerate() {
+        let group = groups.iter().find(|g| g.day == day);
+        let native = group.and_then(|g| g.rows.first().copied());
+        if let Some(entry) = entries
+            .first()
+            .filter(|e| native.is_none_or(|n| external::external_precedes(s, e, n)))
+        {
+            let entry = (*entry).clone();
+            s.open_external_entry(scope, &entry, false, tx);
+            return true;
+        }
+        let first = native.or_else(|| {
+            group
+                .filter(|_| show_folds)
+                .and_then(|g| g.folds.iter().flat_map(|f| &f.sessions).next().copied())
+        });
+        if let Some(session) = first {
+            let id = session.id.clone();
+            if s.session(&id).is_none() {
+                let session = session.clone();
+                s.sessions.push(session);
+            }
+            s.open_home_result(&id, tx);
+            return true;
+        }
+    }
+    true
 }
 
 /// `search.ts:101-113`: "Search sessions in <project>" for a selected project; with several

@@ -1,3 +1,4 @@
+mod external_history;
 pub(crate) mod host;
 pub(crate) mod pose;
 pub(crate) mod stamps;
@@ -234,7 +235,25 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
     let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, content_prefix, header_target);
-    let timeline_area_inputs = (page_key, header_target, timeline_area_base, pill_count, pills_rev);
+    // Keep passive history outside the timeline region. Only its presence changes the timeline's
+    // top inset: with a strip, normal layout leaves room for the wide header instead.
+    let history = displayed
+        .filter(|shown| *shown == id && !opening_inert)
+        .and_then(|shown| external_history::strip(s, p, shown));
+    let header_h = if with_header {
+        session_view::style::HEADER_H
+    } else {
+        0.0
+    };
+    let top = if history.is_some() { 0.0 } else { header_h };
+    let timeline_area_inputs = (
+        page_key,
+        header_target,
+        timeline_area_base,
+        pill_count,
+        pills_rev,
+        top.to_bits(),
+    );
     let timeline = rune::region_with(content_key, timeline_area_inputs, || {
         let area = match displayed {
             Some(shown) => {
@@ -244,7 +263,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                         locale_id,
                         chrome_now,
                         content_w.to_bits(),
-                        with_header,
+                        top.to_bits(),
                         hover_none,
                         settled_software,
                         session_surfaces_ver,
@@ -264,7 +283,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                         ),
                     );
                     let lane = session_view::jump::lane(has_pills);
-                    let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
                     let (mut fade_key_buf, mut fade_key_owned) = ([0u8; 160], String::new());
                     let fade_key = stack_region_key(&mut fade_key_buf, &mut fade_key_owned, "timeline-fade-", shown);
                     let scroll_fade = rune::region_with(fade_key, (shown, fade_inputs), || {
@@ -375,6 +393,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .min_h(0.0)
         .w_full()
         .children(header_overlay)
+        .children(history.map(|strip| strip.mt(header_h)))
         .child(transcript_wrap.child(content));
     // In the narrow layout the wide sticky header (which hosts `find-bar`) is hidden, so mount
     // the Find bar as a full-width strip directly above the timeline (#2792).

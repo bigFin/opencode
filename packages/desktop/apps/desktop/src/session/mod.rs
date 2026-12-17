@@ -1,5 +1,6 @@
 pub mod composer;
 pub mod events;
+pub(crate) mod external_history;
 pub mod inbox;
 pub mod media;
 pub mod menu;

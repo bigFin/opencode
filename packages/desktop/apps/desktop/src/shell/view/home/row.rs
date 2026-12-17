@@ -313,6 +313,13 @@ fn location(p: &Pal, ses: &SessionInfo, branch: Option<&str>, labels_w: f32) -> 
 /// rounded-[2px] bg-layer-04`); and the unread dot on its corner (`project-avatar.css`: the
 /// avatar cut clear 4.5 around a 6 pt `bg-accent` dot), a real cutout, so it holds over the
 /// row's hover and selection.
-fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, unread: bool) -> El {
+pub(super) fn avatar(
+    s: &App,
+    p: &Pal,
+    project: Option<&model::Project>,
+    name: &str,
+    open: bool,
+    unread: bool,
+) -> El {
     crate::icons::session_avatar(s, p, project, name, open, unread).key("avatar")
 }
