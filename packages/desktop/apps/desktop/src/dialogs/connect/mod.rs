@@ -43,7 +43,8 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
     } else if let Some(pick) = s.composer_ext.pickers.selections.get(&scope).cloned() {
         s.with_inherited(pick)
     } else {
-        let agent = s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
+        let agent =
+            s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
         let effort = if session.and_then(|i| i.model.as_deref()).is_some_and(|m| !m.id.is_empty()) {
             session_view::pickers::Effort::Chosen
         } else {
@@ -60,14 +61,12 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
 /// Resolves the start directory for a new session on the currently checked-out server before
 /// `close_settings()` returns to the window's underlying route (preserving remote-server context).
 fn connected_start_dir(s: &App) -> Option<String> {
-    let here = crate::projects::home::selected_directory(s)
-        .map(crate::start_location::Here::Selected)
-        .or_else(|| {
-            s.home_selected()
-                .or_else(|| s.last_used_project())
-                .or_else(|| s.projects.first())
-                .map(|p| crate::start_location::Here::Page(p.directory.clone()))
-        });
+    let here = crate::projects::home::selected_directory(s).map(crate::start_location::Here::Selected).or_else(|| {
+        s.home_selected()
+            .or_else(|| s.last_used_project())
+            .or_else(|| s.projects.first())
+            .map(|p| crate::start_location::Here::Page(p.directory.clone()))
+    });
     crate::start_location::resolve(s, here)
         .filter(|d| !d.is_empty())
         .or_else(|| crate::start_location::server_directory(s).filter(|d| !d.is_empty()).map(str::to_owned))
@@ -135,8 +134,12 @@ impl ConnectHost for App {
         }
     }
 
-    fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }
-    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
+    fn server_key(&self) -> ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
+    }
 
     fn active_directory(&self) -> String {
         match &*self.route {
@@ -146,9 +149,11 @@ impl ConnectHost for App {
     }
 
     fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
-        use std::borrow::Cow;
         use crate::servers::runtime::same_peer_key;
-        if self.settings_open() { return None; }
+        use std::borrow::Cow;
+        if self.settings_open() {
+            return None;
+        }
         let active = crate::servers::runtime::active(self);
         match &*self.route {
             crate::Route::Session { id, server } if same_peer_key(server, active) => self
@@ -156,8 +161,11 @@ impl ConnectHost for App {
                 .map(|s| s.directory.as_str())
                 .filter(|d| !d.is_empty())
                 .or_else(|| {
-                    self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && same_peer_key(&t.server, server))
-                        .map(|t| t.directory.as_str()).filter(|d| !d.is_empty())
+                    self.tabs
+                        .iter()
+                        .find(|t| !t.is_draft() && t.id == *id && same_peer_key(&t.server, server))
+                        .map(|t| t.directory.as_str())
+                        .filter(|d| !d.is_empty())
                 })
                 .map(Cow::Borrowed),
             crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
@@ -177,8 +185,12 @@ impl ConnectHost for App {
         self.agent_directory_ref().map(std::borrow::Cow::into_owned)
     }
 
-    fn server_connected(&self) -> bool { matches!(*self.source, crate::Source::Live { requests: Some(_), .. }) }
-    fn picker_scope(&self) -> String { crate::pickers::PickerHost::picker_scope(self) }
+    fn server_connected(&self) -> bool {
+        matches!(*self.source, crate::Source::Live { requests: Some(_), .. })
+    }
+    fn picker_scope(&self) -> String {
+        crate::pickers::PickerHost::picker_scope(self)
+    }
 
     fn auth_host(&self) -> AuthHost {
         use opencode_kit::servers::loopback_origin;
@@ -194,8 +206,12 @@ impl ConnectHost for App {
         }
     }
 
-    fn chatgpt_welcome_seen(&self) -> bool { self.settings.chatgpt_welcome_seen }
-    fn mark_chatgpt_welcome_seen(&mut self) { self.change_settings(|x| x.chatgpt_welcome_seen = true); }
+    fn chatgpt_welcome_seen(&self) -> bool {
+        self.settings.chatgpt_welcome_seen
+    }
+    fn mark_chatgpt_welcome_seen(&mut self) {
+        self.change_settings(|x| x.chatgpt_welcome_seen = true);
+    }
 
     fn chatgpt_usage_limit_seen_at(&self) -> Option<i64> {
         crate::storage::json("opencode.global.dat", "chatgpt-usage-limit").and_then(|v| v["lastSeenAt"].as_i64())
@@ -217,13 +233,19 @@ impl ConnectHost for App {
         pick_model(self, scope, &format!("{provider}:{id}"), provider.to_owned(), id.to_owned(), String::new());
     }
 
-    fn load_providers(&mut self, list: &Value) { self.composer_ext.pickers.load_providers(list); }
+    fn load_providers(&mut self, list: &Value) {
+        self.composer_ext.pickers.load_providers(list);
+    }
     fn load_config(&mut self, list: &Value) {
         self.composer_ext.pickers.load_config(list);
         crate::plugin_host::services::app_meta::update_from_config(list);
     }
-    fn load_models(&mut self, list: &Value) { self.composer_ext.pickers.load_models(list); }
-    fn load_agents(&mut self, list: &Value) { self.composer_ext.pickers.load_agents(list); }
+    fn load_models(&mut self, list: &Value) {
+        self.composer_ext.pickers.load_models(list);
+    }
+    fn load_agents(&mut self, list: &Value) {
+        self.composer_ext.pickers.load_agents(list);
+    }
 
     fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
         match list {
@@ -272,7 +294,9 @@ impl ConnectHost for App {
         crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
     }
 
-    fn finish_picker_batch(&mut self) { self.composer_ext.pickers.sync_model_groups(); }
+    fn finish_picker_batch(&mut self) {
+        self.composer_ext.pickers.sync_model_groups();
+    }
     fn reveal_models(&mut self, keys: &[String]) {
         crate::model_prefs::ensure_loaded(self);
         self.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
@@ -333,10 +357,14 @@ impl ConnectHost for App {
             tx.return_focus(focus, tx.focus_visible());
             return;
         }
-        if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
+        if crate::auto_focus_composer(tx) {
+            self.composer.focused = self.has_composer() && !self.settings_open();
+        }
     }
 
-    fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
+    fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool {
+        crate::open_in::open_external(tx, url)
+    }
 
     fn spawn_job(&mut self, job: ConnectJob) {
         let server = crate::servers::runtime::active(self).clone();
@@ -363,9 +391,13 @@ impl App {
         split::activate_account(self, provider_name, account_id, account_label);
     }
     /// The integrations at `dir` (the server's default when none), once read.
-    pub(crate) fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> { integrations(self, dir) }
+    pub(crate) fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]> {
+        integrations(self, dir)
+    }
     /// The providers the server runs at `dir`, once read.
-    pub(crate) fn provider_infos(&self, dir: Option<&str>) -> Option<&[ProviderInfo]> { provider_infos(self, dir) }
+    pub(crate) fn provider_infos(&self, dir: Option<&str>) -> Option<&[ProviderInfo]> {
+        provider_infos(self, dir)
+    }
 
     /// Cell identity and version of the provider/integration catalog slot (registers a tracked read).
     pub(crate) fn catalogs_stamp(&self) -> (u64, u64) {
@@ -375,9 +407,13 @@ impl App {
 
     /// Puts a scene's integrations and providers in the server's default slot, as a sync would.
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-    pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) { seed_catalogs(self, integrations, providers); }
+    pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) {
+        seed_catalogs(self, integrations, providers);
+    }
     /// Reads `dir`'s integrations, providers, and model list again.
-    pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
+    pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) {
+        sync_catalogs(self, dir);
+    }
 
     /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
     /// limit panels, missing-location checks, and start directory) when `key`'s connection is
@@ -397,6 +433,8 @@ impl App {
     /// old server's job queue.
     pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
         split::cancel_pending_for_server(self, key, permanent, tx);
+        self.invalidate_external_sessions(key);
+        crate::session::external_history::invalidate(self, key);
         if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
             catalogs.invalidate(key, None);
         }
@@ -409,12 +447,7 @@ impl App {
         {
             split::close_connect_detached(self, tx);
         }
-        if self
-            .kernel
-            .slots
-            .try_untracked(&crate::add_menu::ADD_MENU)
-            .is_some_and(|m| m.slash.has_server(key))
-        {
+        if self.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.slash.has_server(key)) {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         }
         crate::mentions::forget_server(self, key);
@@ -422,9 +455,7 @@ impl App {
             || (Vec::new(), None),
             |mcp| {
                 let dropped = mcp.forget_server(key);
-                let resync = (!permanent)
-                    .then(|| mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone()))
-                    .flatten();
+                let resync = (!permanent).then(|| mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone())).flatten();
                 (dropped, resync)
             },
         );
@@ -474,12 +505,7 @@ impl App {
         }
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
-            if self
-                .kernel
-                .slots
-                .try_untracked(&crate::files::FILES)
-                .is_some_and(|f| f.has_pending_searches_for(old_base))
-            {
+            if self.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| f.has_pending_searches_for(old_base)) {
                 self.kernel.slots.get_mut(&crate::files::FILES).forget_server_searches(old_base);
             }
         }
@@ -495,7 +521,9 @@ impl App {
 /// `#64926`): opens the personal dialog for `provider.chatgpt-limit` (including older servers) and
 /// the Business workspace-admin variant for `provider.chatgpt-workspace-limit`.
 pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
-    if s.settings_open() || !s.kernel.overlays.is_empty() { return false; }
+    if s.settings_open() || !s.kernel.overlays.is_empty() {
+        return false;
+    }
     let workspace = match data["error"]["type"].as_str() {
         Some("provider.chatgpt-limit") => false,
         Some("provider.chatgpt-workspace-limit") => true,
@@ -508,7 +536,9 @@ pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
 pub struct ConnectFeature;
 
 impl Feature<App> for ConnectFeature {
-    fn id(&self) -> &'static str { "feature.connect" }
+    fn id(&self) -> &'static str {
+        "feature.connect"
+    }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         use split::SplitOverlay;
@@ -540,8 +570,7 @@ impl Feature<App> for ConnectFeature {
             .when(App::has_composer),
         );
         builder.register_overlay(
-            dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)
-                .with_key(|s, ev, tx| split::key_connect(s, ev, tx)),
+            dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect).with_key(split::key_connect),
         );
         builder.register_overlay(dialog_overlay!(WELCOME_OVERLAY_ID, OVERLAY_ID, SplitOverlay::Welcome));
         builder.register_overlay(dialog_overlay!(USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, SplitOverlay::UsageLimit));

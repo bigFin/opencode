@@ -16,6 +16,8 @@ pub struct WireError {
     pub path: String,
     pub kind: WireKind,
     session_not_found: bool,
+    /// Rejected request field, not its value. Never included in Display.
+    pub(crate) field: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,11 +56,16 @@ pub const NOT_OPENCODE: &str = "not OpenCode's answer";
 
 impl WireError {
     pub fn new(method: &'static str, path: &str, kind: WireKind) -> WireError {
-        WireError { method, path: path.to_owned(), kind, session_not_found: false }
+        WireError { method, path: path.to_owned(), kind, session_not_found: false, field: None }
     }
 
     pub(crate) fn set_session_not_found(&mut self, value: bool) {
         self.session_not_found = value;
+    }
+
+    /// The rejected field from a structured `InvalidRequestError`, when supplied.
+    pub fn invalid_request_field(&self) -> Option<&str> {
+        self.field.as_deref()
     }
 
     /// The HTTP status OpenCode answered with, when it refused.
@@ -95,9 +102,7 @@ impl WireError {
     pub fn is_invalid_cursor_error(&self) -> bool {
         match &self.kind {
             WireKind::Status { status: 400, tag: Some(t), .. } if t == "InvalidCursorError" => true,
-            WireKind::Status { status: 400, message: Some(m), .. } => {
-                contains_ignore_ascii_case(m, b"invalid cursor")
-            }
+            WireKind::Status { status: 400, message: Some(m), .. } => contains_ignore_ascii_case(m, b"invalid cursor"),
             _ => false,
         }
     }
@@ -116,8 +121,7 @@ impl WireError {
     /// Whether the error indicates expired/rejected credentials (`401`/`403`), an SSO/proxy
     /// redirect (`3xx`), or a `2xx` HTML login wall answering in OpenCode's place.
     pub fn is_auth_or_redirect(&self) -> bool {
-        matches!(self.kind, WireKind::Status { status: 401 | 403, .. } | WireKind::Redirected { .. })
-            || self.is_html_login_wall()
+        matches!(self.kind, WireKind::Status { status: 401 | 403, .. } | WireKind::Redirected { .. }) || self.is_html_login_wall()
     }
 
     /// Whether the call certainly never reached OpenCode: no connection was made, a redirect
@@ -167,10 +171,8 @@ fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
     let target_secs = parse_imf_fixdate(trimmed)?;
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
+    #[expect(clippy::disallowed_methods, reason = "HTTP dates use actual wall time, independent of the app fixture clock")]
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let delta = (target_secs - now_secs).max(0) as u64;
     Some(Duration::from_secs(delta.min(MAX_RETRY_AFTER_SECS)))
 }
@@ -189,8 +191,18 @@ fn parse_imf_fixdate(s: &str) -> Option<i64> {
         return None;
     }
     let month: i64 = match month_str {
-        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
-        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
         _ => return None,
     };
     let mut t = time_str.split(':');
@@ -287,7 +299,10 @@ impl WireError {
             match what.strip_prefix("a redirect (") {
                 Some(r) => {
                     let (status, to) = r.split_once(") to ").unwrap_or((r, ""));
-                    WireKind::Redirected { status: status.parse().unwrap_or(302), location: (!to.is_empty() && to != "another page").then(|| to.to_owned()) }
+                    WireKind::Redirected {
+                        status: status.parse().unwrap_or(302),
+                        location: (!to.is_empty() && to != "another page").then(|| to.to_owned()),
+                    }
                 }
                 None => {
                     let (what, status) = what.rsplit_once(", status ").unwrap_or((what, "200"));
@@ -296,7 +311,11 @@ impl WireError {
             }
         } else if let Some((message, status)) = rest.rsplit_once("http status: ") {
             let message = message.trim_end_matches(": ").trim();
-            WireKind::Status { status: status.trim().parse().ok()?, tag: None, message: (!message.is_empty()).then(|| message.to_owned()) }
+            WireKind::Status {
+                status: status.trim().parse().ok()?,
+                tag: None,
+                message: (!message.is_empty()).then(|| message.to_owned()),
+            }
         } else {
             WireKind::Other(rest.to_owned())
         };
@@ -320,22 +339,22 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
         ureq::Error::HostNotFound => WireKind::Unreachable("host not found".into()),
         ureq::Error::ConnectionFailed => WireKind::Unreachable("no connection".into()),
         ureq::Error::Io(io) => match io.kind() {
-            ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
-                WireKind::Unreachable(io.to_string())
-            }
+            ErrorKind::ConnectionRefused
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkDown => WireKind::Unreachable(io.to_string()),
             ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
-            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(io.to_string()),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => {
+                WireKind::Dropped(io.to_string())
+            }
             _ => WireKind::Other(io.to_string()),
         },
         ureq::Error::Tls(e) => WireKind::Tls(e.to_owned()),
         // rustls's errors exist only in builds with that feature; their words say what they are.
         e => {
             let msg = e.to_string();
-            if contains_ignore_ascii_case(&msg, b"certificate") {
-                WireKind::Tls(msg)
-            } else {
-                WireKind::Other(msg)
-            }
+            if contains_ignore_ascii_case(&msg, b"certificate") { WireKind::Tls(msg) } else { WireKind::Other(msg) }
         }
     }
 }
@@ -347,7 +366,9 @@ pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(e.to_string()),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => {
+            WireKind::Dropped(e.to_string())
+        }
         _ => {
             let text = e.to_string();
             // ureq hands its own errors (its read timeout) through as the io error's source.
@@ -382,10 +403,20 @@ fn is_session_not_found_json(v: &serde_json::Value) -> bool {
 /// servers and proxies in front of them use (`{error: {message}}`, `{data: {message}}`,
 /// `{message}`); a short plain-text body as it is. Also reports whether a JSON object body matches
 /// OpenCode's `SessionNotFoundError` schema (`_tag`, `sessionID`, `message`).
-pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>, bool) {
+#[derive(Default)]
+pub(crate) struct Explanation {
+    pub tag: Option<String>,
+    pub message: Option<String>,
+    pub session_not_found: bool,
+    pub field: Option<Box<str>>,
+}
+
+pub(crate) fn explanation(content_type: &str, body: &[u8]) -> Explanation {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]);
     if is_json(content_type) {
-        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else { return (None, None, false) };
+        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else {
+            return Explanation::default();
+        };
         let session_not_found = is_session_not_found_json(&v);
         let tag = v["_tag"].as_str().or_else(|| v["name"].as_str()).or_else(|| v["error"]["code"].as_str()).map(str::to_owned);
         let mut message = [&v["message"], &v["error"]["message"], &v["data"]["message"], &v["error"]]
@@ -402,11 +433,15 @@ pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, O
                 None => format!("Failed to load skill \"{skill}\""),
             });
         }
-        return (tag, message, session_not_found);
+        let field = if tag.as_deref() == Some("InvalidRequestError") { v["field"].as_str().map(Box::from) } else { None };
+        return Explanation { tag, message, session_not_found, field };
     }
     let plain = content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/plain"));
     let line = text.trim();
-    (None, (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n')).then(|| line.to_owned()), false)
+    Explanation {
+        message: (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n')).then(|| line.to_owned()),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn is_json(content_type: &str) -> bool {
@@ -419,6 +454,5 @@ fn contains_ignore_ascii_case(hay: &str, needle: &[u8]) -> bool {
 }
 
 fn ends_with_ignore_ascii_case(hay: &str, suffix: &[u8]) -> bool {
-    hay.len() >= suffix.len()
-        && hay.as_bytes()[hay.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    hay.len() >= suffix.len() && hay.as_bytes()[hay.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }

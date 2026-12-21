@@ -8,8 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{Project, SessionInfo};
 use opencode_i18n::t;
+use opencode_kit::model::{Project, SessionInfo};
 use rune::Tx;
 use rustc_hash::FxHashSet;
 
@@ -88,11 +88,18 @@ impl Group<'_> {
 pub(crate) use crate::home_search::HomeHold as Hold;
 
 impl App {
+    /// Whether Home's search bar filters the day-grouped list inline (Consolidated setting or
+    /// while the External sessions filter is active, so external results stay visible without
+    /// a floating dropdown covering the filter bar).
+    pub(crate) fn home_search_inline(&self) -> bool {
+        self.settings.home_search() || self.kernel.slots.get(&crate::external_sessions::EXTERNAL_SESSIONS).enabled
+    }
+
     /// Home's day groups for `selected` project (`groupSessions`); while Consolidated's inline
     /// search has text, its matches grouped the same way (`search.ts`'s `groups`), preserving
     /// Flow automation folding and hover-held order (`ours.md` §5.8).
     pub(crate) fn home_groups(&self, selected: Option<&Project>) -> Vec<Group<'_>> {
-        if self.settings.home_search() && !self.search.text.trim().is_empty() {
+        if self.home_search_inline() && !self.search.text.trim().is_empty() {
             return self.home_groups_in(self.home_search_results(selected));
         }
         self.home_groups_in(self.home_roots(selected).collect())
@@ -257,11 +264,8 @@ fn step_home_hover(state: &mut HomeHoverState, event: HomeHoverEvent<'_>) -> Hom
             let next_until = now + HOME_SCROLL_HOVER_SETTLE_SECS;
             match state {
                 HomeHoverState::Idle => {
-                    *state = HomeHoverState::Scrolling {
-                        until: next_until,
-                        pending: PendingHover::Unchanged,
-                        pending_activate: None,
-                    };
+                    *state =
+                        HomeHoverState::Scrolling { until: next_until, pending: PendingHover::Unchanged, pending_activate: None };
                     HomeHoverEffect::Defer { wake_at: next_until }
                 }
                 HomeHoverState::Scrolling { until, .. } => {
@@ -283,9 +287,7 @@ fn step_home_hover(state: &mut HomeHoverState, event: HomeHoverEvent<'_>) -> Hom
                         *pending_activate = Some(id.to_owned());
                     }
                 } else {
-                    if matches!(pending, PendingHover::Unchanged)
-                        || matches!(pending, PendingHover::Set(Some(cur)) if cur == id)
-                    {
+                    if matches!(pending, PendingHover::Unchanged) || matches!(pending, PendingHover::Set(Some(cur)) if cur == id) {
                         *pending = PendingHover::Set(None);
                     }
                     if activate && pending_activate.as_deref() == Some(id) {
@@ -308,13 +310,9 @@ fn step_home_hover(state: &mut HomeHoverState, event: HomeHoverEvent<'_>) -> Hom
                 *state = HomeHoverState::Idle;
                 HomeHoverEffect::CancelWake
             }
-            HomeHoverState::Scrolling { until, .. } if now + 1e-6 < *until => {
-                HomeHoverEffect::Defer { wake_at: *until }
-            }
+            HomeHoverState::Scrolling { until, .. } if now + 1e-6 < *until => HomeHoverEffect::Defer { wake_at: *until },
             HomeHoverState::Scrolling { .. } => {
-                let HomeHoverState::Scrolling { pending, pending_activate, .. } = std::mem::take(state) else {
-                    unreachable!()
-                };
+                let HomeHoverState::Scrolling { pending, pending_activate, .. } = std::mem::take(state) else { unreachable!() };
                 HomeHoverEffect::Settle { pending, pending_activate }
             }
         },
@@ -367,18 +365,9 @@ pub(super) fn watch_home_scroll(s: &App, target: ScrollTarget) -> impl Fn(rune::
     let idx = target as usize;
     move |at: rune::ScrollPos| {
         let mut g = gate.borrow_mut();
-        let moved = g.offsets[idx].is_some_and(|prev| {
-            (prev[0] - at.offset[0]).abs() > 0.01 || (prev[1] - at.offset[1]).abs() > 0.01
-        });
+        let moved = g.offsets[idx].is_some_and(|prev| (prev[0] - at.offset[0]).abs() > 0.01 || (prev[1] - at.offset[1]).abs() > 0.01);
         g.offsets[idx] = Some(at.offset);
-        if moved
-            && matches!(
-                at.source,
-                rune::ScrollSource::Direct
-                    | rune::ScrollSource::Momentum
-                    | rune::ScrollSource::EdgeReturn
-            )
-        {
+        if moved && matches!(at.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum | rune::ScrollSource::EdgeReturn) {
             let (_, _, now) = rune::scroll_watch_state();
             let _ = step_home_hover(&mut g.state, HomeHoverEvent::ScrollActivity { now });
         }
@@ -402,10 +391,7 @@ pub(super) fn on_home_row_hover(s: &mut App, id: &str, inside: bool, activate: b
         }
         HomeHoverEffect::Immediate => {
             let mut changed = false;
-            if activate
-                && inside
-                && !s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).is_activated(id)
-            {
+            if activate && inside && !s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).is_activated(id) {
                 s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).activate(id.to_owned());
                 changed = true;
             }
@@ -467,9 +453,7 @@ pub(crate) fn poll_home_hover(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 if let Some(ref id) = hovered {
                     s.hover_prefetch(id, true, tx);
                 }
-                if !cfg!(target_arch = "wasm32")
-                    && s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered != hovered
-                {
+                if !cfg!(target_arch = "wasm32") && s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered != hovered {
                     s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = hovered;
                     changed = true;
                 }

@@ -23,14 +23,8 @@ pub(super) fn refit(s: &mut App) -> bool {
         }
         None => meta.listing != Listing::Unlisted,
     };
-    let gone: Vec<(ServerKey, String)> = s
-        .checkout
-        .slot
-        .parked
-        .iter()
-        .filter(|(k, m, _)| stale(k, m))
-        .map(|(k, m, _)| (k.clone(), m.base.clone()))
-        .collect();
+    let gone: Vec<(ServerKey, String)> =
+        s.checkout.slot.parked.iter().filter(|(k, m, _)| stale(k, m)).map(|(k, m, _)| (k.clone(), m.base.clone())).collect();
     let mut changed = !gone.is_empty();
     for (key, old_base) in gone {
         with_server(s, &key, peer::leave_server);
@@ -44,10 +38,7 @@ pub(super) fn refit(s: &mut App) -> bool {
     let key = s.checkout.slot.active.clone();
     let probing_own = key.is_sidecar()
         && !super::super::local_server_disabled()
-        && matches!(
-            s.launch.phase(key.as_str()),
-            Some(crate::launch::Phase::Probing { .. })
-        );
+        && matches!(s.launch.phase(key.as_str()), Some(crate::launch::Phase::Probing { .. }));
     let active_stale = stale(&key, &s.checkout.slot.meta);
     let deferred = probing_own && active_stale;
     if !probing_own && active_stale {
@@ -76,9 +67,7 @@ pub(super) fn refit(s: &mut App) -> bool {
     for l in &listed {
         #[cfg(target_arch = "wasm32")]
         if !l.key.is_sidecar()
-            && listed
-                .iter()
-                .any(|o| o.key.is_sidecar() && super::super::registry::same_server_endpoint(&o.server, &l.server))
+            && listed.iter().any(|o| o.key.is_sidecar() && super::super::registry::same_server_endpoint(&o.server, &l.server))
         {
             continue;
         }
@@ -90,7 +79,9 @@ pub(super) fn refit(s: &mut App) -> bool {
         }
     }
     for (k, meta, _) in &mut s.checkout.slot.parked {
-        if let Some(l) = listed.iter().find(|l| l.key == *k) && meta.listing != Listing::Listed(l.attempt) {
+        if let Some(l) = listed.iter().find(|l| l.key == *k)
+            && meta.listing != Listing::Listed(l.attempt)
+        {
             meta.listing = Listing::Listed(l.attempt);
             changed = true;
         }
@@ -120,6 +111,13 @@ pub fn bind(s: &mut App, server: Server) -> Server {
 /// it without starting again.
 pub fn moved(s: &mut App, server: &Server) {
     if s.checkout.slot.active.is_sidecar() {
+        let meta = &s.checkout.slot.meta;
+        if meta.base != server.base || meta.auth.as_deref() != server.auth_header() {
+            let key = s.checkout.slot.active.clone();
+            // Direct sidecar moves update the active half in place instead of going through refit.
+            s.invalidate_external_sessions(&key);
+            crate::session::external_history::invalidate(s, &key);
+        }
         apply_server_meta(s, server);
     }
     set_sidecar(server);

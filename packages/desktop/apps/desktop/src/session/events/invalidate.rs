@@ -37,16 +37,11 @@ impl App {
         let now = *self.clock;
 
         let lists: &[crate::connect::PickerList] = match ty {
-            "provider.updated" => &[
-                crate::connect::PickerList::Providers,
-                crate::connect::PickerList::Models,
-            ],
+            "provider.updated" => &[crate::connect::PickerList::Providers, crate::connect::PickerList::Models],
             "model.updated" => &[crate::connect::PickerList::Models],
-            "config.updated" => &[
-                crate::connect::PickerList::Config,
-                crate::connect::PickerList::Providers,
-                crate::connect::PickerList::Models,
-            ],
+            "config.updated" => {
+                &[crate::connect::PickerList::Config, crate::connect::PickerList::Providers, crate::connect::PickerList::Models]
+            }
             "agent.updated" => &[crate::connect::PickerList::Agents],
             _ => &[],
         };
@@ -63,18 +58,31 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(
+                    &server,
+                    loc,
+                    crate::servers::runtime::same_peer_key,
+                );
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
             // `packages/client/src/solid/data.ts:1489-1520, 1572-1588`
+            if ty == "credential.switched" {
+                // The history endpoint doesn't identify its provider. Retire every
+                // account-scoped read and cached preview on this server first.
+                changed |= crate::session::external_history::invalidate(self, &server);
+                let provider =
+                    ["integrationID", "providerID"].into_iter().find_map(|key| data[key].as_str().filter(|id| !id.is_empty()));
+                changed |=
+                    self.refresh_external_sessions_on_event(&server, provider, tx.as_deref_mut().unwrap_or(&mut Tx::default()));
+            }
             if crate::connect::on_credential_or_integration_updated(
                 self,
                 loc,
                 server_dir.as_deref(),
                 active_dir.as_deref(),
                 now,
-                tx,
+                tx.as_deref_mut(),
             ) {
                 changed = true;
             }
@@ -88,17 +96,27 @@ impl App {
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(
+                &server,
+                loc,
+                crate::servers::runtime::same_peer_key,
+            );
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SkillUpdated(loc));
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(
+                &server,
+                loc,
+                crate::servers::runtime::same_peer_key,
+            );
             changed = true;
         }
         if ty == "config.updated" {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
+            // Configured ACP launchers derive their account from command and environment.
+            changed |= self.external_config_updated(&server, loc, tx.unwrap_or(&mut Tx::default()));
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
             crate::automations::source::invalidate_commands(self, &server, None, true);
         }

@@ -75,11 +75,7 @@ struct SharedCostBumps {
 
 impl SharedCostBumps {
     const fn new() -> Self {
-        Self {
-            cost_only: BumpCounter::new(),
-            non_lineage: BumpCounter::new(),
-            non_cost_lineage: BumpCounter::new(),
-        }
+        Self { cost_only: BumpCounter::new(), non_lineage: BumpCounter::new(), non_cost_lineage: BumpCounter::new() }
     }
 
     fn record_cost_only(&self, id: u64, before: u64, after: u64) {
@@ -313,8 +309,7 @@ impl App {
             .collect();
         let cell_id = rune::Tracked::id(&self.sessions);
         let before = rune::Tracked::version(&self.sessions);
-        let missing = usize::from(first_idx.is_none())
-            + rest.iter().filter(|(_, idx)| idx.is_none()).count();
+        let missing = usize::from(first_idx.is_none()) + rest.iter().filter(|(_, idx)| idx.is_none()).count();
         let mut lineage_changed = first_idx.is_none();
         let mut cost_changed = first_idx.is_none();
         let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
@@ -326,7 +321,8 @@ impl App {
         match first_idx {
             Some(idx) => {
                 let old = &rows[idx];
-                lineage_changed |= old.parent != first_info.parent || old.directory != first_info.directory || old.project != first_info.project;
+                lineage_changed |=
+                    old.parent != first_info.parent || old.directory != first_info.directory || old.project != first_info.project;
                 cost_changed |= old.cost.to_bits() != first_info.cost.to_bits();
                 first_info.id = old.id.clone();
                 rows[idx] = first_info;
@@ -347,7 +343,8 @@ impl App {
                     let old = &rows[idx];
                     info.viewed = info.viewed.max(old.viewed);
                     if !session_info_eq(old, &info) {
-                        lineage_changed |= old.parent != info.parent || old.directory != info.directory || old.project != info.project;
+                        lineage_changed |=
+                            old.parent != info.parent || old.directory != info.directory || old.project != info.project;
                         cost_changed |= old.cost.to_bits() != info.cost.to_bits();
                         info.id = old.id.clone();
                         rows[idx] = info;
@@ -433,6 +430,7 @@ pub(crate) fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         && *project == b.project
         && *title == b.title
         && *directory == b.directory
+        && a.workspace_id() == b.workspace_id()
         && *updated == b.updated
         && *model == b.model
         && cost.to_bits() == b.cost.to_bits()

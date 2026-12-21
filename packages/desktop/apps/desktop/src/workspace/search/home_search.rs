@@ -23,18 +23,20 @@ pub(crate) fn estimated_bytes(
     seen_bytes: &mut HashSet<usize>,
     session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
 ) -> usize {
-    app.kernel
-        .slots
-        .try_untracked(&HOME_SEARCH)
-        .map_or(0, |hs| hs.estimated_bytes(seen_bytes, session_bytes))
+    app.kernel.slots.try_untracked(&HOME_SEARCH).map_or(0, |hs| hs.estimated_bytes(seen_bytes, session_bytes))
 }
 
 impl HomeSearchHost for App {
     crate::kernel::impl_app_slot_methods!(HOME_SEARCH => get: home_search, mut: home_search_mut -> HomeSearch);
     crate::kernel::impl_app_field_methods!(search => get: search_input, mut: search_input_mut -> TextEdit);
     crate::kernel::delegate_app_host_methods!(
-        is_home, settings_open, live_server_cloned,
-        session, push_session, project_for_session, prefetch_session,
+        is_home,
+        settings_open,
+        live_server_cloned,
+        session,
+        push_session,
+        project_for_session,
+        prefetch_session,
     );
     crate::kernel::forward_app_methods! {
         fn home_selected(&self) -> Option<&Project>;
@@ -44,7 +46,7 @@ impl HomeSearchHost for App {
     }
 
     fn search_inline(&self) -> bool {
-        self.settings.home_search()
+        self.home_search_inline()
     }
 
     fn search_archived(&self) -> bool {
@@ -57,11 +59,8 @@ impl HomeSearchHost for App {
 
     fn home_search_scope(&self) -> (String, bool) {
         let selection = crate::projects::home::selection(self);
-        let scope = format!(
-            "{}\0{}",
-            selection.server.as_ref().map_or("", |k| k.as_str()),
-            selection.directory.as_deref().unwrap_or(""),
-        );
+        let scope =
+            format!("{}\0{}", selection.server.as_ref().map_or("", |k| k.as_str()), selection.directory.as_deref().unwrap_or(""),);
         let key = crate::projects::home::server(self);
         let connected = matches!(*self.source, Source::Live { .. })
             && self.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == key && v.healthy());
@@ -95,9 +94,7 @@ impl HomeSearchHost for App {
     }
 
     fn find_home_sessions(&self, project_id: Option<&str>, query: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> {
-        let scope = crate::switcher::search_index::Scope::Home {
-            project: project_id.map(str::to_owned),
-        };
+        let scope = crate::switcher::search_index::Scope::Home { project: project_id.map(str::to_owned) };
         self.find_sessions(scope, query, limit)
     }
 
@@ -171,8 +168,8 @@ impl App {
             return false;
         }
         let hs = self.kernel.slots.untracked(&HOME_SEARCH);
-        let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == &s.id))
-            || hs.loaded.iter().any(|s| ids.iter().any(|id| id == &s.id))
+        let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == s.id.as_str()))
+            || hs.loaded.iter().any(|s| ids.iter().any(|id| id == s.id.as_str()))
             || matches!(&hs.search.status, Status::LookingUp { id, .. } if ids.iter().any(|g| g == id));
         if !hs.project_sessions.affects(server) && !hs.remote_search.affects(server) && !has_exact {
             return false;
@@ -225,11 +222,7 @@ impl App {
                 changed
             }
             "session.archived" => {
-                let changed = if sid.is_empty() {
-                    false
-                } else {
-                    self.hide_home_project_sessions(server, &[sid.to_owned()])
-                };
+                let changed = if sid.is_empty() { false } else { self.hide_home_project_sessions(server, &[sid.to_owned()]) };
                 self.invalidate_home_project_sessions(server);
                 changed
             }

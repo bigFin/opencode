@@ -1,3 +1,4 @@
+pub mod external_sessions;
 pub mod fulltext;
 pub mod home_search;
 pub mod project_switcher;

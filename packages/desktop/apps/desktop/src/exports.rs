@@ -16,8 +16,7 @@ pub(crate) use crate::shell::{
     menus::{add_menu, app_menu, menubar, popover, popup},
     narrow,
     nav::{history, layout_state, pinch, route},
-    overlays,
-    tabs,
+    overlays, tabs,
     tabs::{actions as tab_actions, hints as tab_hints, recently_closed},
     view,
 };
@@ -30,56 +29,44 @@ pub(crate) use crate::session::{
     },
     events,
     events::{incoming, stream::pace as stream_pace},
-    inbox::{
-        model as inbox_model, moves as archive_moves, queue, send, send_failed, stop, submit,
-        trail as archive_trail,
-    },
+    inbox::{model as inbox_model, moves as archive_moves, queue, send, send_failed, stop, submit, trail as archive_trail},
     menu as session_menu,
     menu::view as session_menu_view,
     meta::{
-        catalog as session_catalog, context_window, cost as session_cost, open as session_open,
-        state as session_state, status as session_status, title_change, turn_diffs, viewed as session_viewed,
+        catalog as session_catalog, context_window, cost as session_cost, open as session_open, state as session_state,
+        status as session_status, title_change, turn_diffs, viewed as session_viewed,
     },
     pages as session_pages,
     timeline::{
-        agent_rows, auto_accept, diagram, find, fork, genui, message_nav, permission, question,
-        rewind, subagents, todos, tool_open,
+        agent_rows, auto_accept, diagram, find, fork, genui, message_nav, permission, question, rewind, subagents, todos, tool_open,
     },
 };
 
+#[cfg(bundle_assets)]
+pub(crate) use crate::workspace::system::bundle;
+#[cfg(windows)]
+pub(crate) use crate::workspace::system::install;
 #[allow(unused_imports)]
 pub(crate) use crate::workspace::{
     lifecycle::{
-        background_notice, idle, jobs, keep_awake, launch, new_session, new_worktree, page_sign_in, reconnect, restore, rune_mcp, start_location,
-        served, storage, tips,
+        background_notice, idle, jobs, keep_awake, launch, new_session, new_worktree, page_sign_in, reconnect, restore, rune_mcp,
+        served, start_location, storage, tips,
     },
     projects,
-    search::{fulltext, home_search, project_switcher, recent_page, switcher, transcript_index},
+    search::{external_sessions, fulltext, home_search, project_switcher, recent_page, switcher, transcript_index},
     servers,
-    system::{
-        crash_notice, deep_links, dirs, errors, export_logs, install_cli, jump_list, notifications, open_in,
-        sounds, speech,
-    },
+    system::{crash_notice, deep_links, dirs, errors, export_logs, install_cli, jump_list, notifications, open_in, sounds, speech},
     windows,
 };
-#[cfg(windows)]
-pub(crate) use crate::workspace::system::install;
-#[cfg(bundle_assets)]
-pub(crate) use crate::workspace::system::bundle;
 
-#[allow(unused_imports)]
-pub(crate) use crate::surfaces::{browser, egg, files, glitch, review, terminal, updater};
 #[cfg(feature = "office")]
 pub(crate) use crate::surfaces::office;
+#[allow(unused_imports)]
+pub(crate) use crate::surfaces::{browser, egg, files, glitch, review, terminal, updater};
 
 #[allow(unused_imports)]
 pub(crate) use crate::dialogs::{connect, mcp, model_picker, model_prefs, settings};
 
-#[allow(unused_imports)]
-pub(crate) use crate::stories::{demo, scenes};
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-#[allow(unused_imports)]
-pub(crate) use crate::stories::fixture_ids;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub(crate) use crate::session::timeline::{shell_fold, short_group};
@@ -92,6 +79,11 @@ pub(crate) use crate::shell::tabs::badges as tab_badges;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub(crate) use crate::stories::demo_script;
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[allow(unused_imports)]
+pub(crate) use crate::stories::fixture_ids;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 #[allow(unused_imports)]
 pub(crate) use crate::stories::open as open_story;
+#[allow(unused_imports)]
+pub(crate) use crate::stories::{demo, scenes};

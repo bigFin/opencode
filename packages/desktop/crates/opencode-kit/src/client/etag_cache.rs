@@ -19,6 +19,8 @@ const SHRINK_CAPACITY: usize = 128;
 
 const SENSITIVE_PREFIXES: &[&str] = &[
     "/api/experimental/env-secret",
+    // Harness account switches need not change the HTTP authorization identity.
+    "/api/experimental/acp",
     "/api/credential",
     "/api/pair",
     "/api/fs/read",
@@ -28,22 +30,12 @@ const SENSITIVE_PREFIXES: &[&str] = &[
 /// Returns `true` when `path` is not a sensitive or file-download route excluded from caching.
 pub(crate) fn is_cacheable_path(path: &str) -> bool {
     let route = path.split(['?', '#']).next().unwrap_or(path);
-    !SENSITIVE_PREFIXES.iter().any(|prefix| {
-        route
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+    !SENSITIVE_PREFIXES.iter().any(|prefix| route.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 /// Returns `true` when a `Cache-Control` header carries the `no-store` directive.
 pub(crate) fn has_no_store(cache_control: &str) -> bool {
-    cache_control.split(',').any(|part| {
-        part.split('=')
-            .next()
-            .unwrap_or(part)
-            .trim()
-            .eq_ignore_ascii_case("no-store")
-    })
+    cache_control.split(',').any(|part| part.split('=').next().unwrap_or(part).trim().eq_ignore_ascii_case("no-store"))
 }
 
 struct CachedEntry {
@@ -78,28 +70,16 @@ struct Inner {
 
 impl Inner {
     fn shrink_if_sparse(&mut self) {
-        if self.entries.capacity() > SHRINK_CAPACITY
-            && self.entries.len().saturating_mul(4) < self.entries.capacity()
-        {
+        if self.entries.capacity() > SHRINK_CAPACITY && self.entries.len().saturating_mul(4) < self.entries.capacity() {
             self.entries.shrink_to(self.entries.len().max(MAX_ENTRIES));
         }
     }
 
     fn evict_excess(&mut self, keep: Option<&RequestKey>, incoming_bytes: usize) {
-        let max_entries = if keep.is_some() {
-            MAX_ENTRIES
-        } else {
-            MAX_ENTRIES.saturating_sub(1)
-        };
-        while self.entries.len() > max_entries
-            || self.total_bytes.saturating_add(incoming_bytes) > MAX_TOTAL_BYTES
-        {
-            let oldest = self
-                .entries
-                .iter()
-                .filter(|(k, _)| keep != Some(*k))
-                .min_by_key(|(_, v)| v.last_used)
-                .map(|(k, _)| k.clone());
+        let max_entries = if keep.is_some() { MAX_ENTRIES } else { MAX_ENTRIES.saturating_sub(1) };
+        while self.entries.len() > max_entries || self.total_bytes.saturating_add(incoming_bytes) > MAX_TOTAL_BYTES {
+            let oldest =
+                self.entries.iter().filter(|(k, _)| keep != Some(*k)).min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone());
             let Some(oldest) = oldest else { break };
             if let Some(removed) = self.entries.remove(&oldest) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.size());
@@ -141,9 +121,7 @@ impl EtagCache {
                 return None;
             }
             let mut action = HydrateAction::Keep;
-            if let Some(tag) = new_etag
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && t.len() <= MAX_HEADER_BYTES)
+            if let Some(tag) = new_etag.map(str::trim).filter(|t| !t.is_empty() && t.len() <= MAX_HEADER_BYTES)
                 && entry.etag != tag
             {
                 let next_etag = tag.to_owned();
@@ -174,10 +152,7 @@ impl EtagCache {
                 }
             }
             HydrateAction::Resized { old_cap, new_cap } => {
-                inner.total_bytes = inner
-                    .total_bytes
-                    .saturating_sub(old_cap)
-                    .saturating_add(new_cap);
+                inner.total_bytes = inner.total_bytes.saturating_sub(old_cap).saturating_add(new_cap);
                 if new_cap > old_cap {
                     inner.evict_excess(Some(key), 0);
                 }
@@ -192,10 +167,7 @@ impl EtagCache {
         let etag = etag.trim();
         let content_type = content_type.trim();
         let key_bytes = key.estimated_bytes();
-        let min_bytes = key_bytes
-            .saturating_add(etag.len())
-            .saturating_add(content_type.len())
-            .saturating_add(body.len());
+        let min_bytes = key_bytes.saturating_add(etag.len()).saturating_add(content_type.len()).saturating_add(body.len());
         if etag.is_empty()
             || etag.len() > MAX_HEADER_BYTES
             || content_type.len() > MAX_HEADER_BYTES
@@ -250,11 +222,6 @@ impl EtagCache {
     /// (`0` once cleared; the inline `EtagCache` struct is counted inside `TransportState`).
     pub(crate) fn estimated_bytes(&self) -> usize {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.total_bytes.saturating_add(
-            inner
-                .entries
-                .capacity()
-                .saturating_mul(std::mem::size_of::<(RequestKey, CachedEntry)>()),
-        )
+        inner.total_bytes.saturating_add(inner.entries.capacity().saturating_mul(std::mem::size_of::<(RequestKey, CachedEntry)>()))
     }
 }

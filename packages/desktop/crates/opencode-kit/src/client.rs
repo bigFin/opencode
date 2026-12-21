@@ -5,8 +5,6 @@
 //! or a connect link (`Server::with_password`, pairing.rs), and only ever goes into the
 //! Authorization header.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -15,6 +13,7 @@ use serde_json::Value;
 use crate::model::{self, Delivery, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
+pub mod acp;
 mod automations;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod browser_rpc;
@@ -30,9 +29,13 @@ mod machine_files;
 pub mod mcp;
 mod media;
 mod mentions;
+#[cfg(not(target_arch = "wasm32"))]
+mod net;
 pub use media::MAX_MEDIA_BYTES;
 #[cfg(not(target_arch = "wasm32"))]
 pub use media::TempMediaFile;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use net::{connect_first_tcp, resolve_url_addrs};
 mod output_head;
 mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,9 +59,15 @@ pub mod web;
 mod wire;
 mod worker;
 
+pub use acp::{
+    AcpBackend, AcpEndpoint, AcpExternalSession, AcpOpenResult, AcpSessionList, is_acp_endpoint_unsupported, parse_rfc3339_ms,
+};
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
 pub use downloads::{export_filename, save_download, set_download_dir};
-pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
+pub use hub::{
+    CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta,
+    try_coalesce_stream_event,
+};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
@@ -70,15 +79,18 @@ pub use streams::verify as verify_streams;
 #[cfg(target_arch = "wasm32")]
 pub fn verify_streams() {}
 pub use transcription::{
-    TranscriptionModel, TranscriptionRequest, TranscriptionResult, encode_wav_pcm16_mono,
-    parse_transcription_models, parse_transcription_result,
+    TranscriptionModel, TranscriptionRequest, TranscriptionResult, encode_wav_pcm16_mono, parse_transcription_models,
+    parse_transcription_result,
 };
 pub use upload::UploadError;
 pub use voice::{
-    VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
-    VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
+    VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput, VoiceTransportType, parse_voice_models,
+    parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write};
+pub use wire::{
+    DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta,
+    StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write,
+};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
@@ -107,7 +119,9 @@ pub use crate::prompt::{AgentInput, FileInput, Inline, Mention, PathAttachment, 
 pub(crate) fn encode_component(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -135,93 +149,6 @@ pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
         None => format!("ws://{}", raw_base.trim_end_matches('/')),
     };
     Ok((ws_base, existing_query))
-}
-
-/// Resolves an `http(s)` or `ws(s)` URL's authority to deduplicated socket addresses, ordered
-/// IPv4-first with dual-stack loopback for exact `localhost` (without rewriting `*.localhost`).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_url_addrs(url: &str) -> Vec<SocketAddr> {
-    let Some((scheme, rest)) = url.trim().split_once("://") else { return Vec::new() };
-    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
-        443
-    } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
-        80
-    } else {
-        return Vec::new();
-    };
-    let Some(raw_auth) = rest.split(['/', '?', '#']).next() else { return Vec::new() };
-    let authority = raw_auth.rsplit_once('@').map_or(raw_auth, |(_, h)| h);
-    if authority.is_empty() {
-        return Vec::new();
-    }
-    let parse_port = |p: &str| -> Option<u16> {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u16>().ok()
-    };
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((h, after_close)) = after_open.split_once(']') else { return Vec::new() };
-        let Ok(v6) = h.parse::<Ipv6Addr>() else { return Vec::new() };
-        let port = if let Some(p) = after_close.strip_prefix(':') {
-            let Some(port) = parse_port(p) else { return Vec::new() };
-            port
-        } else if after_close.is_empty() {
-            default_port
-        } else {
-            return Vec::new();
-        };
-        return vec![SocketAddr::new(IpAddr::V6(v6), port)];
-    }
-    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
-        let Some(port) = parse_port(p) else { return Vec::new() };
-        if h.contains(':') {
-            return Vec::new();
-        }
-        (h, port)
-    } else {
-        (authority, default_port)
-    };
-    if host.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return vec![SocketAddr::new(ip, port)];
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return vec![
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
-        ];
-    }
-    let mut out = Vec::new();
-    if let Ok(iter) = (host, port).to_socket_addrs() {
-        for addr in iter {
-            if !out.contains(&addr) {
-                out.push(addr);
-            }
-        }
-    }
-    out.sort_by_key(|a| u8::from(a.is_ipv6()));
-    out
-}
-
-/// Connects to the first reachable address in `addrs` within `deadline`, splitting remaining time
-/// across attempts while giving each non-final attempt at least `min_slice` when time permits.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn connect_first_tcp(addrs: &[SocketAddr], deadline: Instant, min_slice: Duration) -> Option<TcpStream> {
-    for (idx, addr) in addrs.iter().enumerate() {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let left = (addrs.len() - idx).min(u32::MAX as usize) as u32;
-        let slice = if left > 1 { (rem / left).max(min_slice).min(rem) } else { rem };
-        if let Ok(tcp) = TcpStream::connect_timeout(addr, slice) {
-            return Some(tcp);
-        }
-    }
-    None
 }
 
 /// `data:<mime>;base64,<bytes>`.
@@ -312,24 +239,38 @@ pub(crate) fn base64_into(input: &[u8], out: &mut Vec<u8>) {
 
 impl Server {
     /// Interrupt only sleeping stream retries; healthy streams stay connected.
-    pub fn wake_reconnects() { worker::wake_reconnects(); }
+    pub fn wake_reconnects() {
+        worker::wake_reconnects();
+    }
     pub fn new(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
         // Public standalone client API; opencode-kit has no app config.rs layer.
         #[allow(clippy::disallowed_methods)]
-        let password = std::env::var("OPENCODE_SERVER_PASSWORD")
-            .ok()
-            .or_else(|| crate::local_service::password_for_base(&clean));
-        let auth = password
-            .filter(|p| !p.is_empty())
-            .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth, media_refs: false, remote_files: false, scope: None }
+        let password = std::env::var("OPENCODE_SERVER_PASSWORD").ok().or_else(|| crate::local_service::password_for_base(&clean));
+        let auth = password.filter(|p| !p.is_empty()).map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
+        Server {
+            agent: std::sync::Arc::new(std::sync::OnceLock::new()),
+            transport: std::sync::Arc::default(),
+            base: clean,
+            auth,
+            media_refs: false,
+            remote_files: false,
+            scope: None,
+        }
     }
 
     /// `base` with no password (not even the environment's), for a caller that brings its own.
     pub fn anonymous(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
+        Server {
+            agent: std::sync::Arc::new(std::sync::OnceLock::new()),
+            transport: std::sync::Arc::default(),
+            base: clean,
+            auth: None,
+            media_refs: false,
+            remote_files: false,
+            scope: None,
+        }
     }
 
     /// Joins `self.base` (without surrounding whitespace, `#fragment`, or trailing `/`) with
@@ -466,7 +407,12 @@ impl Server {
     }
 
     /// A GET of OpenCode's JSON within `timeout`.
-    pub(crate) async fn get_json(&self, path: &str, capabilities: Option<&str>, timeout: Duration) -> Result<(Value, ReadTiming), WireError> {
+    pub(crate) async fn get_json(
+        &self,
+        path: &str,
+        capabilities: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(Value, ReadTiming), WireError> {
         let caps;
         let headers: &[(&str, &str)] = match capabilities {
             Some(c) => {
@@ -518,13 +464,25 @@ impl Server {
     }
 
     /// `write`, waiting up to `timeout` for the reply.
-    pub(crate) async fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
+    pub(crate) async fn write_within(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, WireError> {
         self.write_raw(method, path, body.map(|b| b.to_string().into_bytes()), Some(timeout)).await
     }
 
     /// A write that counts only when OpenCode answers it: never a redirect followed to a sign-in
     /// page, never a 200 that isn't OpenCode's JSON (`http::Answer::json`).
-    pub(crate) async fn write_raw(&self, method: &'static str, path: &str, body: Option<Vec<u8>>, timeout: Option<Duration>) -> Result<Value, WireError> {
+    pub(crate) async fn write_raw(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        timeout: Option<Duration>,
+    ) -> Result<Value, WireError> {
         let answer = self.exchange(method, path, body.as_deref(), timeout, &[]).await?;
         Ok(answer.json(method, path)?.0)
     }
@@ -562,9 +520,12 @@ impl Server {
     /// Posts the already-prepared command or prompt body after [`Self::apply_choice`].
     pub(crate) async fn post_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
         match request {
-            Prepared::Command(body) => self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).await.map(|_| None),
+            Prepared::Command(body) => {
+                self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).await.map(|_| None)
+            }
             Prepared::Prompt(body) => {
-                let v = self.write_bytes(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref())).await?;
+                let v =
+                    self.write_bytes(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref())).await?;
                 rune_core::marks::mark("net.answered");
                 Ok(v["data"]["id"].as_str().map(str::to_owned))
             }
@@ -630,7 +591,10 @@ impl Server {
     pub async fn scratch(&self) -> Result<String, WireError> {
         let path = "/api/experimental/location/scratch";
         let result = self.write("POST", path, None).await?;
-        result["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)
+        result["directory"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
             .ok_or_else(|| WireError::new("POST", path, WireKind::Shape("no directory in the reply".into())))
     }
 
@@ -640,7 +604,13 @@ impl Server {
 
     /// `create_session` under `id`, running `agent` and `model` from the start (Desktop's
     /// `session.create` from the new-session page), so its first prompt needs no switches.
-    pub async fn create_session_as(&self, id: &str, directory: &str, agent: Option<&str>, model: Option<&model::ModelRef>) -> Result<SessionInfo, WireError> {
+    pub async fn create_session_as(
+        &self,
+        id: &str,
+        directory: &str,
+        agent: Option<&str>,
+        model: Option<&model::ModelRef>,
+    ) -> Result<SessionInfo, WireError> {
         let mut body = serde_json::json!({ "id": id, "location": { "directory": directory } });
         if let Some(agent) = agent {
             body["agent"] = agent.into();
@@ -657,22 +627,35 @@ impl Server {
     async fn create(&self, body: Value) -> Result<SessionInfo, WireError> {
         let v = self.write("POST", "/api/session", Some(body)).await?;
         let info = model::parse_session(v.get("data").unwrap_or(&v));
-        if info.id.is_empty() { Err(WireError::new("POST", "/api/session", WireKind::Shape("no session in the reply".into()))) } else { Ok(info) }
+        if info.id.is_empty() {
+            Err(WireError::new("POST", "/api/session", WireKind::Shape("no session in the reply".into())))
+        } else {
+            Ok(info)
+        }
     }
 
     /// Create and admit the first prompt, calling `after_create` between `POST /api/session` and
     /// `POST /prompt` (used by the fail-open `<= 1 s` new-session browser-attach gate).
-    pub async fn start_as(&self, id: &str, directory: &str, prompt: &Prompt, after_create: impl FnOnce(&SessionInfo)) -> Result<SessionInfo, WireError> {
+    pub async fn start_as(
+        &self,
+        id: &str,
+        directory: &str,
+        prompt: &Prompt,
+        after_create: impl FnOnce(&SessionInfo),
+    ) -> Result<SessionInfo, WireError> {
         let info = self.create_session_as(id, directory, prompt.agent.as_deref(), prompt.model.as_ref()).await?;
         // The create already chose the agent and model, so no switches before the prompt.
         after_create(&info);
         let prompt = self.with_mentions(Some(directory), id, prompt).await;
-        match self.write_bytes(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await {
+        match self.write_bytes(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await
+        {
             Ok(_) => Ok(info),
             Err(e) => {
                 // A lost reply may be the only missing part of a successful first turn.
                 // Deleting the session then destroys both the message and its receipt.
-                if e.is_skill_load_error() || matches!(e.kind, WireKind::Status { status, .. } if (400..500).contains(&status) && ![408, 409, 425, 429].contains(&status)) {
+                if e.is_skill_load_error()
+                    || matches!(e.kind, WireKind::Status { status, .. } if (400..500).contains(&status) && ![408, 409, 425, 429].contains(&status))
+                {
                     self.delete_session(id).await.ok();
                 }
                 Err(e)
@@ -689,7 +672,10 @@ impl Server {
             body["branch"] = b.into();
         }
         let v = self.write_within("POST", "/api/worktree", Some(body), Duration::from_secs(600)).await?;
-        v.get("data").unwrap_or(&v)["directory"].as_str().map(str::to_owned).ok_or_else(|| WireError::new("POST", "/api/worktree", WireKind::Shape("no directory in the reply".into())))
+        v.get("data").unwrap_or(&v)["directory"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| WireError::new("POST", "/api/worktree", WireKind::Shape("no directory in the reply".into())))
     }
 
     /// `worktree.remove`, forced: deletes the worktree `directory` of `project` and every file in
@@ -700,7 +686,16 @@ impl Server {
 
     /// `StartInNewWorktree`: the worktree, then `start_as` in it.
     #[allow(clippy::too_many_arguments)]
-    pub async fn start_in_new_worktree(&self, id: &str, project: &str, from: &str, branch: Option<&str>, prompt: &Prompt, made: impl FnOnce(), after_create: impl FnOnce(&SessionInfo)) -> Result<SessionInfo, WireError> {
+    pub async fn start_in_new_worktree(
+        &self,
+        id: &str,
+        project: &str,
+        from: &str,
+        branch: Option<&str>,
+        prompt: &Prompt,
+        made: impl FnOnce(),
+        after_create: impl FnOnce(&SessionInfo),
+    ) -> Result<SessionInfo, WireError> {
         let directory = self.create_worktree(project, from, branch).await?;
         made();
         self.start_as(id, &directory, prompt, after_create).await
@@ -708,7 +703,11 @@ impl Server {
 
     /// `vcs.branch.list`: up to 50 branches at `directory` whose names hold `search`.
     pub async fn branches(&self, directory: &str, search: &str) -> Result<Vec<String>, WireError> {
-        let path = format!("/api/vcs/branch?location%5Bdirectory%5D={}&search={}&limit=50", encode_component(directory), encode_component(search));
+        let path = format!(
+            "/api/vcs/branch?location%5Bdirectory%5D={}&search={}&limit=50",
+            encode_component(directory),
+            encode_component(search)
+        );
         self.get_json_with(&path, crate::project::parse_branches_bytes).await
     }
 
@@ -716,7 +715,8 @@ impl Server {
     /// on the server as Desktop's `projects.add` does.
     pub async fn resolve_location(&self, directory: &str) -> Result<model::LocationInfo, WireError> {
         let path = format!("/api/location?location%5Bdirectory%5D={}", encode_component(directory));
-        self.get_json_with(&path, crate::project::parse_location_bytes).await?
+        self.get_json_with(&path, crate::project::parse_location_bytes)
+            .await?
             .ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("no location in the reply".into())))
     }
 

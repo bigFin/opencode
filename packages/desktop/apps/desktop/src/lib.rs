@@ -2,6 +2,10 @@
 //! from a synthetic fixture. Live, it sends prompts, answers permission requests and questions,
 //! stops runs and starts sessions (`--read-only` turns all of that off).
 
+// The library calls mimalloc directly, even when linked without the desktop binary's allocator.
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
+extern crate mimalloc as _;
+
 /// mimalloc commits each medium and large page whole when a thread heap takes it; on demand it
 /// commits a page only as blocks are carved from it. Every thread that allocates holds such pages
 /// for its size classes, mostly untouched: on Home this is 60-75 MB of commit charge that is never
@@ -91,8 +95,7 @@ pub(crate) fn purge_free_pages_soft() {
 pub(crate) fn purge_free_pages_soft() {}
 
 #[cfg(target_os = "windows")]
-static WIN_HEAP_OPT_RUNNING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static WIN_HEAP_OPT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 struct WinHeapOpGuard;
@@ -107,10 +110,7 @@ impl Drop for WinHeapOpGuard {
 #[cfg(target_os = "windows")]
 fn try_acquire_win_heap_op() -> Option<WinHeapOpGuard> {
     use std::sync::atomic::Ordering;
-    WIN_HEAP_OPT_RUNNING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .ok()
-        .map(|_| WinHeapOpGuard)
+    WIN_HEAP_OPT_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| WinHeapOpGuard)
 }
 
 /// Trims front-end LFH/VS allocation caches and decommits already-freed pages across eligible
@@ -129,10 +129,7 @@ fn optimize_windows_heaps() {
         use windows_sys::Win32::System::SystemServices::{
             HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
         };
-        let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
-            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
-            Flags: 0,
-        };
+        let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
         let _ = HeapSetInformation(
             std::ptr::null_mut(),
             HeapOptimizeResources,
@@ -225,15 +222,22 @@ pub(crate) fn purge_free_pages() -> bool {
 extern crate ureq_web as ureq;
 
 pub use session_view::{
-    disclosure, fold, jump, line_reveal, odometer, palette, question_row,
-    subagent_card as agent_rows_view, themes, turns,
+    disclosure, fold, jump, line_reveal, odometer, palette, question_row, subagent_card as agent_rows_view, themes, turns,
 };
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod compaction { pub use session_view::compaction::*; }
-mod copied { pub use session_view::copied::*; }
-mod turn_errors { pub use session_view::turn_errors::*; }
-mod working { pub use session_view::working::*; }
+mod compaction {
+    pub use session_view::compaction::*;
+}
+mod copied {
+    pub use session_view::copied::*;
+}
+mod turn_errors {
+    pub use session_view::turn_errors::*;
+}
+mod working {
+    pub use session_view::working::*;
+}
 
 #[allow(unused_imports)]
 pub(crate) use opencode_platform::{askpass, telemetry, wall, wall_ms, web_fetch};
@@ -261,15 +265,15 @@ pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_
 #[cfg(feature = "frame-profile")]
 #[path = "shell/diag/tab_profile.rs"]
 mod tab_profile;
-pub use shell::nav::route::Route;
-pub use shell::panels;
-pub use surfaces::automations;
-pub use surfaces::code_view;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use stories::scenes::open_scene;
-pub(crate) use tick::{poll, setup, visibility};
 #[allow(unused_imports)]
 pub(crate) use exports::*;
+pub use shell::nav::route::Route;
+pub use shell::panels;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use stories::scenes::open_scene;
+pub use surfaces::automations;
+pub use surfaces::code_view;
+pub(crate) use tick::{poll, setup, visibility};
 #[cfg(not(target_arch = "wasm32"))]
 pub use workspace::lifecycle::launch::last_exit::{OomGuard, alloc_failed};
 
@@ -369,21 +373,27 @@ pub(crate) fn fonts() -> &'static [&'static [u8]] {
     MAPPED.get_or_init(|| map_font_files(FONT_FILES))
 }
 #[cfg(any(target_arch = "wasm32", not(bundle_assets)))]
-pub(crate) fn fonts() -> &'static [&'static [u8]] { FONTS }
+pub(crate) fn fonts() -> &'static [&'static [u8]] {
+    FONTS
+}
 #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
 pub(crate) fn lazy_pua_fonts() -> &'static [&'static [u8]] {
     static MAPPED: std::sync::OnceLock<Box<[&'static [u8]]>> = std::sync::OnceLock::new();
     MAPPED.get_or_init(|| map_font_files(LAZY_PUA_FONT_FILES))
 }
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-pub(crate) fn lazy_pua_fonts() -> &'static [&'static [u8]] { LAZY_PUA_FONTS }
+pub(crate) fn lazy_pua_fonts() -> &'static [&'static [u8]] {
+    LAZY_PUA_FONTS
+}
 #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
 pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] {
     static MAPPED: std::sync::OnceLock<Box<[&'static [u8]]>> = std::sync::OnceLock::new();
     MAPPED.get_or_init(|| map_font_files(COMMIT_FONT_FILES))
 }
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] { COMMIT_FONTS }
+pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] {
+    COMMIT_FONTS
+}
 
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
@@ -419,9 +429,7 @@ pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
-    let app = rune::App::new(spec)
-        .color_scheme(appearance::launch_color_scheme())
-        .cpu_first(appearance::launch_cpu_first());
+    let app = rune::App::new(spec).color_scheme(appearance::launch_color_scheme()).cpu_first(appearance::launch_cpu_first());
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());
@@ -437,14 +445,9 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // and non-eligible Windows adapters).
         .resize_sync(rune::ResizeSync::On);
     #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
-    let app = if stories::playground_enabled() {
-        app.playground(stories::playground())
-    } else {
-        app
-    };
+    let app = if stories::playground_enabled() { app.playground(stories::playground()) } else { app };
     let app = menubar::install(
-        app
-            .on_ime(|s, ime, _| s.panels_ime(ime))
+        app.on_ime(|s, ime, _| s.panels_ime(ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
             // themed drawn popup menu.
@@ -485,11 +488,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             .trim_c_heap_at_rest(true)
             .prewarm_effects(appearance::launch_prewarm_effects())
             .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
-            .chrome(rune::Chrome {
-                full_size_content: true,
-                traffic_lights: Some((20.0, 25.0)),
-                drag_regions: true,
-            }),
+            .chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((20.0, 25.0)), drag_regions: true }),
     );
     let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
@@ -554,7 +553,9 @@ pub fn run_native() {
     if let Some(root) = std::env::args().find_map(|a| a.strip_prefix("--dirs-root=").map(str::to_owned)) {
         // SAFETY: the first thing `main` does, before any other thread exists.
         #[allow(unsafe_code)]
-        unsafe { std::env::set_var("RUNE_DIRS_ROOT", root) };
+        unsafe {
+            std::env::set_var("RUNE_DIRS_ROOT", root)
+        };
     }
     launch::trace::begin();
     telemetry::launched();
@@ -735,7 +736,9 @@ pub fn run_native() {
         })
         .on_frame_observation_when(perf_handle.gate(), move |ev| perf_obs.observe(ev))
         .on_frame_encoded(move |f| {
-            if let Some(hz) = f.refresh_hz() { display_hz_enc.set(Some(hz)); }
+            if let Some(hz) = f.refresh_hz() {
+                display_hz_enc.set(Some(hz));
+            }
             telemetry::encoded(f);
             files::trace::frame(f);
         })
@@ -746,7 +749,9 @@ pub fn run_native() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);
             }
-            if let Some(frame) = telemetry::last_frame() { telemetry::drawn(rt.state.painted_session(), frame); }
+            if let Some(frame) = telemetry::last_frame() {
+                telemetry::drawn(rt.state.painted_session(), frame);
+            }
             motion_log.frame(rt);
             shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);

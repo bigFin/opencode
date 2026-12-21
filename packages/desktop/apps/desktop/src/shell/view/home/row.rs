@@ -56,20 +56,13 @@ impl<'a> RowMeta<'a> {
         let busy = marks.busy;
         let unread = marks.unread && !busy;
         let open = snap.is_open(&ses.id);
-        let show_location = !WEB
-            && !stacked_row
-            && {
-                let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-                hs.alt_held || hs.hovered.as_deref() == Some(ses.id.as_str())
-            };
-        let branch = show_location
-            .then(|| s.sidebar_inbox.branches.get(server, &ses.directory))
-            .flatten();
+        let show_location = !WEB && !stacked_row && {
+            let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
+            hs.alt_held || hs.hovered.as_deref() == Some(ses.id.as_str())
+        };
+        let branch = show_location.then(|| s.sidebar_inbox.branches.get(server, &ses.directory)).flatten();
         let _ = &*s.appearance_state.icons;
-        let icons_ver = (
-            rune::Tracked::id(&s.appearance_state.icons),
-            rune::Tracked::version(&s.appearance_state.icons),
-        );
+        let icons_ver = (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons));
         Self { server, project, name, open, busy, unread, show_location, branch, icons_ver }
     }
 
@@ -84,15 +77,9 @@ impl<'a> RowMeta<'a> {
         gap: f32,
         h: &mut impl Hasher,
     ) {
-        let project_key = self.project.map(|pr| {
-            (
-                pr.id.as_str(),
-                pr.name.as_str(),
-                pr.directory.as_str(),
-                pr.icon.source(&pr.id),
-                pr.icon.color.as_str(),
-            )
-        });
+        let project_key = self
+            .project
+            .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
@@ -177,7 +164,9 @@ pub(super) fn list_row(
             r = r.fill(p.hover).hover(rune::Color::TRANSPARENT);
         }
         let labels = match field {
-            Some(field) => row().key("labels").grow(1.0).shrink().min_w(0.0).gap(ROW_GAP).center_y().child(field).children(parts.project),
+            Some(field) => {
+                row().key("labels").grow(1.0).shrink().min_w(0.0).gap(ROW_GAP).center_y().child(field).children(parts.project)
+            }
             None => {
                 r = r.pointer_buttons([rune::PointerButton::Middle]).on_press(move |s: &mut App, tx: &mut Tx| {
                     if s.session(&id).is_none()
@@ -274,7 +263,8 @@ impl Parts {
             col().key("labels").grow(1.0).shrink().min_w(0.0).self_start().mt(8.0).child(title).children(project_el.clone())
         } else {
             let title = if show_project { title.max_w((labels_w * 0.7).min(480.0)) } else { title.grow(1.0) };
-            let mut labels = row().key("labels").grow(1.0).shrink().min_w(0.0).gap(gap).center_y().child(title).children(project_el.clone());
+            let mut labels =
+                row().key("labels").grow(1.0).shrink().min_w(0.0).gap(gap).center_y().child(title).children(project_el.clone());
             // The web app shows no worktree and branch on a row (`HomeSessionLocation`'s `!desktop`).
             if meta.show_location {
                 labels = labels.child(location(p, ses, meta.branch, labels_w));
@@ -313,6 +303,6 @@ fn location(p: &Pal, ses: &SessionInfo, branch: Option<&str>, labels_w: f32) -> 
 /// rounded-[2px] bg-layer-04`); and the unread dot on its corner (`project-avatar.css`: the
 /// avatar cut clear 4.5 around a 6 pt `bg-accent` dot), a real cutout, so it holds over the
 /// row's hover and selection.
-fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, unread: bool) -> El {
+pub(super) fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, unread: bool) -> El {
     crate::icons::session_avatar(s, p, project, name, open, unread).key("avatar")
 }

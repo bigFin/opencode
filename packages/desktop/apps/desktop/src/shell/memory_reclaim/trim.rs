@@ -20,8 +20,13 @@ const CLOSED_REVIEW_COOL_SECS: f64 = 30.0;
 pub(super) enum ClosedReviewState {
     #[default]
     Open,
-    Cooling { since: f64, seq: (u64, u64) },
-    Cooled { seq: (u64, u64) },
+    Cooling {
+        since: f64,
+        seq: (u64, u64),
+    },
+    Cooled {
+        seq: (u64, u64),
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +55,7 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
-        (
-            ClosedReviewState::Open,
-            ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq },
-        ) => {
+        (ClosedReviewState::Open, ClosedReviewEvent::Sweep { now, mode: SweepMode::Active | SweepMode::FullRest, seq }) => {
             *state = ClosedReviewState::Cooling { since: now, seq };
             ReviewSweepMode::ClosedPinned
         }
@@ -120,29 +122,19 @@ fn active_session_dir_server(s: &App) -> (Option<String>, Option<String>, Option
 /// skips cross-server walks when closed windows are already clean (0 active heavy diffs + at most
 /// 1 compact `<= 512 KiB` snapshot) and never releases active diffs when offline or in fixture mode.
 pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan {
-    crate::files::split::ready_module(s).map_or(
-        ReviewSweepPlan { check: false, mode: ReviewSweepMode::ClosedPinned },
-        |m| (m.mr_review_sweep_plan)(s, mode),
-    )
+    crate::files::split::ready_module(s)
+        .map_or(ReviewSweepPlan { check: false, mode: ReviewSweepMode::ClosedPinned }, |m| (m.mr_review_sweep_plan)(s, mode))
 }
 
 pub(crate) fn review_sweep_plan_impl(s: &mut App, mode: SweepMode) -> ReviewSweepPlan {
-    let Some((true, seq)) = s
-        .kernel
-        .slots
-        .try_untracked(&crate::review::REVIEW)
-        .map(|r| (r.has_retained_state(), r.activity_seq()))
+    let Some((true, seq)) = s.kernel.slots.try_untracked(&crate::review::REVIEW).map(|r| (r.has_retained_state(), r.activity_seq()))
     else {
         return ReviewSweepPlan { check: false, mode: ReviewSweepMode::ClosedPinned };
     };
     let review_shown = s.review_surface_visible();
     let is_live = matches!(*Tracked::untracked(&s.source), Source::Live { .. });
     let now = *s.clock;
-    let prev = s
-        .kernel
-        .slots
-        .try_untracked(&super::SWEEP)
-        .map_or(ClosedReviewState::Open, |sl| sl.closed_review.get());
+    let prev = s.kernel.slots.try_untracked(&super::SWEEP).map_or(ClosedReviewState::Open, |sl| sl.closed_review.get());
     let mut next = prev;
     let ev = if review_shown {
         ClosedReviewEvent::Visible
@@ -171,9 +163,7 @@ pub(crate) fn review_sweep_plan_impl(s: &mut App, mode: SweepMode) -> ReviewSwee
                 active_server: srv.as_deref(),
                 visible_sessions: &[],
             };
-            s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
-                r.has_active_closed_prunable(ctx, review_mode)
-            })
+            s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| r.has_active_closed_prunable(ctx, review_mode))
         }
         SweepMode::Active => false,
     };
@@ -191,16 +181,15 @@ fn set_closed_review_state(s: &mut App, next: ClosedReviewState) {
 }
 
 fn is_review_open(s: &App) -> bool {
-    s.kernel
-        .slots
-        .try_untracked(&super::SWEEP)
-        .is_none_or(|sl| sl.closed_review.get() == ClosedReviewState::Open)
+    s.kernel.slots.try_untracked(&super::SWEEP).is_none_or(|sl| sl.closed_review.get() == ClosedReviewState::Open)
 }
 
 /// Updates `SWEEP.closed_review` when a side/bottom panel hides or shows Review so the cooling
 /// clock starts immediately on hide and repeated visibility checks do not re-trigger cold trim.
 pub(super) fn note_review_visibility(s: &mut App, review_visible: bool) {
-    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_note_review_visibility)(s, review_visible); }
+    if let Some(m) = crate::files::split::ready_module(s) {
+        (m.mr_note_review_visibility)(s, review_visible);
+    }
 }
 
 pub(crate) fn note_review_visibility_impl(s: &mut App, review_visible: bool) {
@@ -208,11 +197,7 @@ pub(crate) fn note_review_visibility_impl(s: &mut App, review_visible: bool) {
         set_closed_review_state(s, ClosedReviewState::Open);
         return;
     }
-    let Some((true, seq)) = s
-        .kernel
-        .slots
-        .try_untracked(&crate::review::REVIEW)
-        .map(|r| (r.has_retained_state(), r.activity_seq()))
+    let Some((true, seq)) = s.kernel.slots.try_untracked(&crate::review::REVIEW).map(|r| (r.has_retained_state(), r.activity_seq()))
     else {
         return;
     };
@@ -258,16 +243,8 @@ pub(crate) fn release_closed_review_session_impl(s: &mut App, session_id: &str) 
         }
         return false;
     }
-    let released = s
-        .kernel
-        .slots
-        .get_mut(&crate::review::REVIEW)
-        .release_closed_session(session_id, ctx);
-    let post_seq = s
-        .kernel
-        .slots
-        .try_untracked(&crate::review::REVIEW)
-        .map_or(seq, crate::review::ReviewPane::activity_seq);
+    let released = s.kernel.slots.get_mut(&crate::review::REVIEW).release_closed_session(session_id, ctx);
+    let post_seq = s.kernel.slots.try_untracked(&crate::review::REVIEW).map_or(seq, crate::review::ReviewPane::activity_seq);
     set_closed_review_state(s, ClosedReviewState::Cooled { seq: post_seq });
     released
 }
@@ -284,7 +261,9 @@ pub(super) fn prune_review(
     mode: SweepMode,
     plan: ReviewSweepPlan,
 ) {
-    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_prune_review)(s, review_gone, kept_ids, keep_dirs, mode, plan); }
+    if let Some(m) = crate::files::split::ready_module(s) {
+        (m.mr_prune_review)(s, review_gone, kept_ids, keep_dirs, mode, plan);
+    }
 }
 
 pub(crate) fn prune_review_impl(
@@ -295,11 +274,7 @@ pub(crate) fn prune_review_impl(
     mode: SweepMode,
     plan: ReviewSweepPlan,
 ) {
-    let has_state = s
-        .kernel
-        .slots
-        .try_untracked(&crate::review::REVIEW)
-        .is_some_and(crate::review::ReviewPane::has_retained_state);
+    let has_state = s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(crate::review::ReviewPane::has_retained_state);
     if !has_state && review_gone.is_empty() {
         return;
     }
@@ -310,11 +285,8 @@ pub(crate) fn prune_review_impl(
         return;
     }
     let (active_session, active_dir, active_server) = active_session_dir_server(s);
-    let visible_diff_sids: Vec<String> = if review_mode.is_shown() {
-        crate::plugin_host::native::diff::visible_diff_session_ids(s)
-    } else {
-        Vec::new()
-    };
+    let visible_diff_sids: Vec<String> =
+        if review_mode.is_shown() { crate::plugin_host::native::diff::visible_diff_session_ids(s) } else { Vec::new() };
     let visible_refs: Vec<&str> = visible_diff_sids.iter().map(String::as_str).collect();
     let ctx = ReviewSweepContext {
         active_session: active_session.as_deref(),
@@ -345,7 +317,9 @@ pub(crate) fn prune_review_impl(
 /// Sweeps hidden `FilesPane` caches using a fast untracked pre-check so clean windows never bump
 /// `FILES` or allocate.
 pub(super) fn prune_files(s: &mut App, mode: SweepMode) {
-    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_prune_files)(s, mode); }
+    if let Some(m) = crate::files::split::ready_module(s) {
+        (m.mr_prune_files)(s, mode);
+    }
 }
 
 pub(crate) fn prune_files_impl(s: &mut App, mode: SweepMode) {
@@ -410,8 +384,7 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
     let others = crate::windows::other_windows_all_shown(win_id);
     let tabs = Tracked::untracked(&s.tabs);
     let running = Tracked::untracked(&s.running);
-    let mut kept_open: Vec<&str> =
-        Vec::with_capacity(kept_ids.len() + tabs.len() + running.len() + others.len() + 3);
+    let mut kept_open: Vec<&str> = Vec::with_capacity(kept_ids.len() + tabs.len() + running.len() + others.len() + 3);
     kept_open.extend(kept_ids.iter().map(String::as_str));
     kept_open.extend(tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()));
     if let Route::Session { id, .. } = Tracked::untracked(&s.route) {
@@ -439,6 +412,8 @@ pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     trim_restore(s, mode);
     trim_catalog(s, mode);
     trim_home_project_sessions(s, mode);
+    crate::external_sessions::sweep(s);
+    crate::session::external_history::sweep(s);
 }
 
 fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {
@@ -447,9 +422,7 @@ fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {
     } else {
         s.checkout.is_parked_live(server)
     };
-    connected
-        && Tracked::untracked(&s.services.server_links).state(server.as_str())
-            == opencode_kit::servers::link::Link::Online
+    connected && Tracked::untracked(&s.services.server_links).state(server.as_str()) == opencode_kit::servers::link::Link::Online
 }
 
 fn trim_restore(s: &mut App, mode: SweepMode) {
@@ -458,8 +431,7 @@ fn trim_restore(s: &mut App, mode: SweepMode) {
     let allow_boot_trim = mode.is_rest_or_maintenance();
     let has_work = {
         let can_drop_boot = |srv: &opencode_kit::servers::ServerKey| is_server_live(s, srv);
-        let boot_gate =
-            allow_boot_trim.then_some(&can_drop_boot as &dyn Fn(&opencode_kit::servers::ServerKey) -> bool);
+        let boot_gate = allow_boot_trim.then_some(&can_drop_boot as &dyn Fn(&opencode_kit::servers::ServerKey) -> bool);
         s.kernel.slots.try_untracked(&crate::restore::RESTORE).is_some_and(|r| {
             let current = match Tracked::untracked(&s.route) {
                 Route::Session { server, id } => Some((server, id.as_str())),
@@ -509,11 +481,7 @@ fn trim_catalog(s: &App, mode: SweepMode) {
         s.checkout.for_each_parked(|store, _, _, _| {
             if let Some(cell_id) = store.sessions_cell_id()
                 && !keep.contains(&cell_id)
-                && store
-                    .with_home_data(|_, sessions, _, _, _| {
-                        sessions.len() >= crate::session_catalog::THRESHOLD
-                    })
-                    .unwrap_or(true)
+                && store.with_home_data(|_, sessions, _, _, _| sessions.len() >= crate::session_catalog::THRESHOLD).unwrap_or(true)
             {
                 keep.push(cell_id);
             }
@@ -528,9 +496,7 @@ fn trim_catalog(s: &App, mode: SweepMode) {
 }
 
 fn trim_home_project_sessions(s: &mut App, mode: SweepMode) {
-    if !mode.is_rest_or_maintenance()
-        || matches!(Tracked::untracked(&s.route), Route::Home)
-    {
+    if !mode.is_rest_or_maintenance() || matches!(Tracked::untracked(&s.route), Route::Home) {
         return;
     }
     let can_sweep = s
