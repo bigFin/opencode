@@ -13,6 +13,7 @@ import { CodeModeCatalog } from "../../codemode/catalog.js"
 import { CodeModeInstructions } from "../../codemode/instructions.js"
 
 export const SERVER_NAME = "opencode"
+export const CODEMODE_BRIDGE_ENV = "OPENCODE_ACP_CODEMODE_BRIDGE"
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26"
@@ -102,6 +103,26 @@ export function isExcludedTool(name: string) {
 
 export function isServerName(name: string) {
   return /^opencode-[0-9a-f]{8}$/.test(name)
+}
+
+export function hasCodeModeExecute(selection: Selection | undefined): boolean {
+  if (!selection || selection.snapshot.codeModeCatalog === undefined) return false
+  for (const item of selection.byName.values()) {
+    if (item.name === "execute") return true
+  }
+  return false
+}
+
+export function applyCodeModeBridgeEnv(
+  env: NodeJS.ProcessEnv | undefined,
+  enabled: boolean,
+): NodeJS.ProcessEnv | undefined {
+  if (enabled) return { ...(env ?? process.env), [CODEMODE_BRIDGE_ENV]: "1" }
+  const base = env ?? process.env
+  if (base[CODEMODE_BRIDGE_ENV] === undefined) return env
+  const next = { ...base }
+  delete next[CODEMODE_BRIDGE_ENV]
+  return next
 }
 
 export function routingInstructions(toolNames: ReadonlySet<string>): string | undefined {

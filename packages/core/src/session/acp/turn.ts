@@ -74,6 +74,7 @@ import { Permission } from "../../permission.js"
 import type { PermissionPolicy } from "../../permission/policy.js"
 import { ToolOutput } from "../../tool-output.js"
 import { AcpToolBridge } from "./bridge.js"
+import { extractText } from "./tool.js"
 import { SubagentTool } from "../../tool/plugin/subagent.js"
 import { McpInstructions } from "../../mcp/instructions.js"
 import { generateTitle } from "./title.js"
@@ -560,6 +561,8 @@ export const make = Effect.gen(function* () {
       if (accountChanged()) throw accountChangedError()
       const openedAtInvalidationSeq = invalidationSeq
       const bridge = bridgeSelection ? await AcpToolBridge.start(bridgeSelection, backend.bridgeToolMeta) : undefined
+      const bridgesCodeMode = bridge !== undefined && AcpToolBridge.hasCodeModeExecute(bridgeSelection)
+      const connectEnv = AcpToolBridge.applyCodeModeBridgeEnv(account?.env, bridgesCodeMode)
       const instructions = bridge && AcpToolBridge.routingInstructions(bridge.toolNames)
       const systemPromptMeta = backend.systemPromptMeta
       let metadataSent = false
@@ -583,7 +586,7 @@ export const make = Effect.gen(function* () {
           AbortSignal.any([setupSignal, AbortSignal.timeout(SETUP_MS)]),
           resume,
           bridge ? [bridge.mcpServer] : undefined,
-          account?.env,
+          connectEnv,
           instructions && systemPromptMeta
             ? (initialized) => {
                 if (initialized.agentCapabilities?.mcpCapabilities?.http !== true) return
@@ -1523,14 +1526,18 @@ export const make = Effect.gen(function* () {
                         { signal: askSignal },
                       ).catch(() => false)
                     },
-                    (id, update, toolInput) =>
-                      enqueue(
+                    (id, update, toolInput, bridgeMetadata) => {
+                      const outputText = extractText(update.content)
+                      return enqueue(
                         segment.publisher.progress(id, {
                           title: update.title ?? null,
                           acpStatus: update.status ?? null,
+                          ...(outputText !== undefined ? { output: outputText } : {}),
                           ...(toolInput && Object.keys(toolInput).length > 0 ? { acpInput: toolInput } : {}),
+                          ...(bridgeMetadata ?? {}),
                         }),
-                      ),
+                      )
+                    },
                     signal,
                     {
                       noticePrefix: input.backend.noticePrefix,
@@ -2266,6 +2273,12 @@ export const make = Effect.gen(function* () {
                                 input: args,
                               },
                               definitions: bridgeSelection.byName,
+                              progress: claimed
+                                ? (metadata) =>
+                                    Effect.sync(() => {
+                                      if (!callSignal.aborted && !owner.ended) owner.output?.bridgeProgress(claimed, metadata)
+                                    })
+                                : undefined,
                             })
                             .pipe(
                               Effect.flatMap((outcome) =>

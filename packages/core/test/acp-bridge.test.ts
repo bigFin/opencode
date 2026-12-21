@@ -770,4 +770,45 @@ describe("AcpToolBridge", () => {
     expect(boundRecall?.byName.get("lookup")?.name).toBe("memory_recall")
     expect(boundWake?.fingerprint).not.toBe(boundRecall?.fingerprint)
   })
+
+  test("hasCodeModeExecute detects bridged execute only when Code Mode catalog and execute are present", async () => {
+    const withExecute = await Effect.runPromise(
+      AcpToolBridge.select(
+        makeToolRegistry([{ id: "shell" }, { id: "execute" }], { codeModeCatalog: { tools: [] } }),
+      ),
+    )
+    const withoutCatalog = await Effect.runPromise(
+      AcpToolBridge.select(makeToolRegistry([{ id: "shell" }, { id: "execute" }])),
+    )
+    const withoutExecute = await Effect.runPromise(
+      AcpToolBridge.select(makeToolRegistry([{ id: "shell" }], { codeModeCatalog: { tools: [] } })),
+    )
+    expect(AcpToolBridge.hasCodeModeExecute(undefined)).toBe(false)
+    expect(AcpToolBridge.hasCodeModeExecute(withExecute)).toBe(true)
+    expect(AcpToolBridge.hasCodeModeExecute(withoutCatalog)).toBe(false)
+    expect(AcpToolBridge.hasCodeModeExecute(withoutExecute)).toBe(false)
+
+    // Renaming execute via context hook still counts as bridging Code Mode; deleting it does not.
+    if (!withExecute) throw new Error("Expected selection")
+    const renamed = AcpToolBridge.prepareContextTools(withExecute)
+    renamed.tools.run_js = renamed.tools.execute!
+    delete renamed.tools.execute
+    expect(AcpToolBridge.hasCodeModeExecute(AcpToolBridge.applyContextTools(withExecute, renamed.given, renamed.tools))).toBe(
+      true,
+    )
+
+    const removed = AcpToolBridge.prepareContextTools(withExecute)
+    delete removed.tools.execute
+    expect(AcpToolBridge.hasCodeModeExecute(AcpToolBridge.applyContextTools(withExecute, removed.given, removed.tools))).toBe(
+      false,
+    )
+
+    expect(AcpToolBridge.applyCodeModeBridgeEnv({ FOO: "bar" }, true)).toEqual({
+      FOO: "bar",
+      [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "1",
+    })
+    expect(
+      AcpToolBridge.applyCodeModeBridgeEnv({ FOO: "bar", [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "1" }, false),
+    ).toEqual({ FOO: "bar" })
+  })
 })

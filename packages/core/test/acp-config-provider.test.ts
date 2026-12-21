@@ -29,7 +29,8 @@ import { Provider } from "../src/provider.js"
 import { AbsolutePath } from "../src/schema.js"
 import { Session } from "../src/session.js"
 import { SessionSchema } from "../src/session/schema.js"
-import { AcpBackend } from "../src/session/acp/backend.js"
+import { AcpBackend, mergeConfiguredAcpEnv } from "../src/session/acp/backend.js"
+import { AcpToolBridge } from "../src/session/acp/bridge.js"
 import { SessionAcpExternal } from "../src/session/acp/external.js"
 import { externalBindingKey, externalTargetKey } from "../src/session/acp/mapping.js"
 import { canonicalPath } from "#acp-connection"
@@ -1105,4 +1106,29 @@ describe("Config-driven ACP provider trust boundaries and availability", () => {
         expect(routes.agyDiscovered?.id).toBe("antigravity")
       }),
   )
+
+  test("configured ACP env cannot override or inject OPENCODE_ACP_CODEMODE_BRIDGE while preserving other vars", () => {
+    const bridged = mergeConfiguredAcpEnv(
+      { CUSTOM_PROVIDER_VAR: "from-config", [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "0" },
+      { ACCOUNT_VAR: "from-account", [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "1" },
+    )
+    expect(bridged?.CUSTOM_PROVIDER_VAR).toBe("from-config")
+    expect(bridged?.ACCOUNT_VAR).toBe("from-account")
+    expect(bridged?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBe("1")
+
+    const unbridged = mergeConfiguredAcpEnv(
+      { CUSTOM_PROVIDER_VAR: "from-config", [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "1" },
+      { ACCOUNT_VAR: "from-account" },
+    )
+    expect(unbridged?.CUSTOM_PROVIDER_VAR).toBe("from-config")
+    expect(unbridged?.ACCOUNT_VAR).toBe("from-account")
+    expect(unbridged?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBeUndefined()
+
+    const noBaseEnv = mergeConfiguredAcpEnv({
+      CUSTOM_PROVIDER_VAR: "from-config",
+      [AcpToolBridge.CODEMODE_BRIDGE_ENV]: "1",
+    })
+    expect(noBaseEnv?.CUSTOM_PROVIDER_VAR).toBe("from-config")
+    expect(noBaseEnv?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBeUndefined()
+  })
 })

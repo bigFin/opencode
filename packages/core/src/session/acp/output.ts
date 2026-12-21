@@ -123,7 +123,12 @@ export function output(
   adapter: ToolAdapter,
   emit: (event: StreamEvent) => void,
   ask: Ask,
-  progress: (id: string, update: ToolCallUpdate, input?: Record<string, unknown>) => void,
+  progress: (
+    id: string,
+    update: ToolCallUpdate,
+    input?: Record<string, unknown>,
+    bridgeMetadata?: Record<string, unknown>,
+  ) => void,
   signal: AbortSignal,
   options?: {
     noticePrefix?: string
@@ -142,6 +147,7 @@ export function output(
     supplemented: boolean
     claimed?: boolean
     bridgeApproved?: boolean
+    bridgeProgress?: Record<string, unknown>
     bridgeMetadata?: Record<string, unknown>
     publishedUpdate?: ToolCallUpdate
     update: ToolCallUpdate
@@ -158,6 +164,16 @@ export function output(
   let wrote = false
   let wroteText = false
   let hadTool = false
+  let ended = false
+  const emitProgress = (entry: Entry) => {
+    const title = adapter.title?.(entry.name, entry.update, entry.input)
+    progress(
+      entry.id,
+      title ? { ...entry.update, title } : entry.update,
+      entry.supplemented ? entry.input : undefined,
+      entry.bridgeProgress,
+    )
+  }
   const endActive = () => {
     if (!active) return
     emit(active.type === "text" ? StreamEvent.textEnd({ id: active.id }) : StreamEvent.reasoningEnd({ id: active.id }))
@@ -226,12 +242,7 @@ export function output(
       }
     }
     if (!terminal) {
-      const title = adapter.title?.(entry.name, entry.update, entry.input)
-      progress(
-        entry.id,
-        title ? { ...entry.update, title } : entry.update,
-        entry.supplemented ? entry.input : undefined,
-      )
+      emitProgress(entry)
       return entry
     }
     entry.settled = true
@@ -313,6 +324,13 @@ export function output(
       if (matches.length !== 1) return
       matches[0].claimed = true
       return matches[0].id
+    },
+    bridgeProgress(id: string, metadata: Record<string, unknown>) {
+      if (ended || signal.aborted) return
+      const entry = [...tools.values()].find((item) => item.id === id && item.claimed && !item.settled)
+      if (!entry) return
+      entry.bridgeProgress = metadata
+      emitProgress(entry)
     },
     bridgeResult(id: string, metadata: Record<string, unknown> | undefined) {
       if (!metadata) return
@@ -473,6 +491,7 @@ export function output(
       return tools.has(toolCallId)
     },
     end<T = string>(detect?: (text: string) => T | undefined): T | undefined {
+      ended = true
       const quota = notice ? detect?.(notice) : undefined
       if (quota) notice = undefined
       flushNotice()
