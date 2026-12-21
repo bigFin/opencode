@@ -3,6 +3,7 @@ import { Schema } from "effect"
 import { canonicalPath, shutdownProcess, spawnProcess } from "#acp-connection"
 import { AcpToolBridge } from "./bridge.js"
 import type { AcpBackend } from "./backend.js"
+import { isFramingBlock } from "./history.js"
 import type { ExternalBinding } from "./mapping.js"
 
 const MAX_BYTES = 8 * 1024 * 1024
@@ -51,6 +52,7 @@ function stage() {
         const content = update.content
         if (!record(content) || content.type !== "text" || typeof content.text !== "string")
           throw new Error("Invalid or unsupported ACP history chunk")
+        if (kind === "user_message_chunk" && isFramingBlock(content.text)) return
         entries.push({ type: roles[kind], text: content.text })
         return
       }

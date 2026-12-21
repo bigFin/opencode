@@ -331,6 +331,26 @@ function agentContext(agent: { id: string; instructions?: string; system?: strin
 export const CONTEXT_INSTRUCTIONS_REMOVED =
   "Earlier OpenCode plugin context instructions no longer apply to this session."
 
+const FRAMING_PREFIXES = [
+  "The following OpenCode project instructions and available skills apply to this session. Follow them alongside your own capabilities.\n\n",
+  "These MCP server instructions apply to the tools OpenCode provides in this session. They replace any MCP server instructions OpenCode sent earlier.\n\n",
+  "These OpenCode plugin context instructions apply to this session. They replace any plugin context instructions OpenCode sent earlier.\n\n",
+] as const
+
+const ACTIVE_AGENT_FRAMING =
+  /^The active OpenCode agent for this request is "(?:[^"\\]|\\.)*"\. This replaces any OpenCode agent instructions from previous turns\. Keep following the user's requests within the active agent's instructions\.\n\n/
+
+/**
+ * Matches OpenCode-injected ACP turn framing blocks emitted by `content()` so passive history
+ * snapshots display only actual conversation turns when a harness replays prompt blocks verbatim.
+ */
+export function isFramingBlock(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.startsWith("<opencode_acp_runtime>") && trimmed.endsWith("</opencode_acp_runtime>")) return true
+  if (FRAMING_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return true
+  return ACTIVE_AGENT_FRAMING.test(trimmed)
+}
+
 export function content(
   history: readonly SessionMessage.Info[],
   current: readonly SessionMessage.Info[],

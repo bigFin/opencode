@@ -69,7 +69,14 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (mode === "fragmented" || mode === "early-update") process.stdout.write(fragment.slice(12))
   const update = (update, sessionId = params.sessionId) => write({method: "session/update", params: {sessionId, update}})
   const text = (sessionUpdate, text) => update({sessionUpdate, content: {type: "text", text}})
-  const valid = ["ok", "notifications", "joined-status", "split-status", "init-tail", "fragmented"]
+  const valid = ["ok", "notifications", "joined-status", "split-status", "init-tail", "fragmented", "framing"]
+  if (mode === "framing") {
+    text("user_message_chunk", "<opencode_acp_runtime>\\nYou are running as an ACP backend.\\n</opencode_acp_runtime>")
+    text("user_message_chunk", "The following OpenCode project instructions and available skills apply to this session. Follow them alongside your own capabilities.\\n\\nUse bun.")
+    text("user_message_chunk", "These MCP server instructions apply to the tools OpenCode provides in this session. They replace any MCP server instructions OpenCode sent earlier.\\n\\nUse browse.")
+    text("user_message_chunk", "These OpenCode plugin context instructions apply to this session. They replace any plugin context instructions OpenCode sent earlier.\\n\\nPlugin note.")
+    text("user_message_chunk", 'The active OpenCode agent for this request is "build". This replaces any OpenCode agent instructions from previous turns. Keep following the user\\'s requests within the active agent\\'s instructions.\\n\\nBe concise.')
+  }
   text("user_message_chunk", valid.includes(mode) ? "hello" : "partial")
   if (mode === "request") write({...status, id: 44})
   if (mode === "invalid-method") write({method: 123})
@@ -349,6 +356,21 @@ it.live("open before page two persists exact account and ownership evidence for 
     )
     expect(result.supported).toBe(true)
     expect((yield* log).map((c) => c.method)).toEqual(["initialize", "_session/read"])
+  }),
+)
+
+it.live("passive read filters OpenCode-injected ACP framing blocks from replayed user chunks", () =>
+  Effect.gen(function* () {
+    const { state, sync } = yield* fixture
+    state.mode = "framing"
+    const result = yield* sync
+    expect(result.supported).toBe(true)
+    expect(result.snapshot?.entries).toEqual([
+      { type: "user", text: "hello" },
+      { type: "assistant", text: "answer" },
+      { type: "thought", text: "thinking" },
+      { type: "tool_call", toolCallId: "t1", title: "Check", status: "completed" },
+    ])
   }),
 )
 
