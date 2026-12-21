@@ -413,6 +413,14 @@ import type {
   ExperimentalAcpSessionsOutput,
   ExperimentalAcpOpenInput,
   ExperimentalAcpOpenOutput,
+  ExperimentalAcpHistoryInput,
+  ExperimentalAcpHistoryOutput,
+  ExperimentalAcpSyncHistoryInput,
+  ExperimentalAcpSyncHistoryOutput,
+  ExperimentalAcpForkInput,
+  ExperimentalAcpForkOutput,
+  ExperimentalAcpUnbindInput,
+  ExperimentalAcpUnbindOutput,
 } from "./types.js"
 import { ClientError } from "./client-error.js"
 
@@ -2508,6 +2516,51 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/acp/backends/${encodeURIComponent(input.backend)}/sessions/open`,
               query: { location: input["location"] },
               body: { sessionId: input["sessionId"], title: input["title"], accountContext: input["accountContext"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        history: (input: ExperimentalAcpHistoryInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAcpHistoryOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/acp/sessions/${encodeURIComponent(input.sessionID)}/history`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        syncHistory: (input: ExperimentalAcpSyncHistoryInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAcpSyncHistoryOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/acp/sessions/${encodeURIComponent(input.sessionID)}/history/sync`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        fork: (input: ExperimentalAcpForkInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAcpForkOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/acp/sessions/${encodeURIComponent(input.sessionID)}/fork`,
+              body: input["payload"],
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        unbind: (input: ExperimentalAcpUnbindInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAcpUnbindOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/acp/sessions/${encodeURIComponent(input.sessionID)}/unbind`,
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 503],
               empty: false,

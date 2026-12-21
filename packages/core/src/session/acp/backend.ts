@@ -22,8 +22,16 @@ import { AcpToolBridge } from "./bridge.js"
 
 export type Peer = Omit<
   Awaited<ReturnType<typeof connect>>,
-  "session" | "agentInfo" | "agentCapabilities" | "setConfig" | "extension" | "permissionPending" | "onPermissionDrained"
+  | "session"
+  | "agentInfo"
+  | "agentCapabilities"
+  | "setConfig"
+  | "extension"
+  | "permissionPending"
+  | "onPermissionDrained"
+  | "reaped"
 > & {
+  readonly reaped?: Promise<void>
   readonly selectTextMode?: () => Promise<void>
   readonly legacy?: boolean
   readonly select?: (id: string) => Promise<void>
@@ -62,6 +70,8 @@ export interface Descriptor {
   readonly flag?: Flag.Key
   readonly connect: (...args: Parameters<typeof connect>) => Promise<Peer>
   readonly listSessions?: typeof listSessions
+  /** Name of the negotiated passive-read capability in initialize._meta. */
+  readonly sessionReadCapability?: string
   readonly loadTools: () => Promise<ToolAdapter>
   readonly systemPromptMeta?: (initialized: InitializeResponse, text: string) => Record<string, unknown> | undefined
   readonly bridgeToolMeta?: (name: string, info?: { readonly direct: boolean }) => Record<string, unknown> | undefined
@@ -92,20 +102,18 @@ export interface Interface {
   ) => Effect.Effect<boolean>
   /** Recognizes an ACP route without requiring a registered, enabled, or runnable backend. */
   readonly owns: (providerID: Provider.ID, modelPackage?: string) => Effect.Effect<boolean>
-  readonly account: (backend: Descriptor, purpose?: "text" | "dispatch") => Effect.Effect<Account | undefined>
+  readonly account: (
+    backend: Descriptor,
+    purpose?: "text" | "dispatch" | "external",
+  ) => Effect.Effect<Account | undefined>
   /** Reads only persisted SQLite/in-memory active account key without filesystem I/O. */
   readonly persistedAccountKey: (backend: Descriptor) => Effect.Effect<string | undefined>
   /** Serializes a dispatch that depends on the selected account with persisted credential switches. */
-  readonly withAccountLock: <A, E, R>(
-    providerID: Provider.ID,
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>
+  readonly withAccountLock: <A, E, R>(providerID: Provider.ID, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
 function configuredProfileKey(providerID: Provider.ID, acp: ConfigProvider.Acp): string {
-  const sortedEnv = acp.env
-    ? Object.entries(acp.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    : []
+  const sortedEnv = acp.env ? Object.entries(acp.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) : []
   return `config:${createHash("sha256")
     .update(JSON.stringify([providerID, acp.command, sortedEnv]))
     .digest("hex")
@@ -138,7 +146,7 @@ function configuredDescriptor(
     name: provider.name,
     providerID: provider.id,
     command: acp.command,
-    resolveAccount: () => ({ key: profileKey }),
+    resolveAccount: () => ({ key: profileKey, env: mergeEnv() }),
     connect: async (command, cwd, client, signal, resume, mcpServers, env, sessionMeta) => {
       const peer = await connect(command, cwd, client, signal, resume, mcpServers, mergeEnv(env), sessionMeta)
       const modelOption = peer.session.configOptions?.find((entry) => entry.category === "model")
@@ -230,10 +238,7 @@ export const layer = (backends: readonly Descriptor[] = builtins) => {
         }
         return backend
       })
-      const resolveConfigured = Effect.fnUntraced(function* (
-        providerID: Provider.ID,
-        modelPackage?: string,
-      ) {
+      const resolveConfigured = Effect.fnUntraced(function* (providerID: Provider.ID, modelPackage?: string) {
         if (!isLocalRuntime() || modelPackage || Option.isNone(providers)) return undefined
         if (byId.has(providerID) || byProvider.has(providerID)) return undefined
         const launchers = yield* configuredLaunchers()
@@ -290,7 +295,7 @@ export const layer = (backends: readonly Descriptor[] = builtins) => {
         const launchers = yield* configuredLaunchers()
         return launchers.has(providerID)
       })
-      const account = Effect.fnUntraced(function* (backend: Descriptor, purpose?: "text" | "dispatch") {
+      const account = Effect.fnUntraced(function* (backend: Descriptor, purpose?: "text" | "dispatch" | "external") {
         if (!backend.resolveAccount) return undefined
         if (Option.isNone(integrations)) return backend.resolveAccount(undefined)
         const active = yield* integrations.value.connection.active(Integration.ID.make(backend.providerID))

@@ -1,17 +1,73 @@
+import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { Session } from "@opencode/core/session"
 import { SessionAcpExternal } from "@opencode/core/session/acp/external"
-import { ForbiddenError, InvalidRequestError, ProviderNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import {
+  ForbiddenError,
+  InvalidRequestError,
+  ProviderNotFoundError,
+  ServiceUnavailableError,
+} from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
+import { missingSession } from "./session-error"
 
 export const AcpHandler = HttpApiBuilder.group(Api, "server.acp", (handlers) =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
     const sessions = yield* Session.Service
+    const db = yield* Database.Service
+    const bus = yield* Bus.Service
+    const bound = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(KV.Service, kv),
+        Effect.provideService(Session.Service, sessions),
+        Effect.provideService(Database.Service, db),
+        Effect.provideService(Bus.Service, bus),
+      )
+    const errors = {
+      "Session.NotFoundError": missingSession,
+      "SessionAcpExternal.FeatureDisabledError": (error: SessionAcpExternal.FeatureDisabledError) =>
+        new ForbiddenError({ message: error.message }),
+      "SessionAcpExternal.InvalidSessionIdError": (error: SessionAcpExternal.InvalidSessionIdError) =>
+        new InvalidRequestError({ field: "sessionID", kind: error.kind, message: error.message }),
+      "SessionAcpExternal.BackendUnavailableError": (error: SessionAcpExternal.BackendUnavailableError) =>
+        new ServiceUnavailableError({ service: error.backendID, message: error.message }),
+    }
+    const authorizedErrors = {
+      ...errors,
+      "SessionAcpExternal.BackendNotFoundError": (error: SessionAcpExternal.BackendNotFoundError) =>
+        new ProviderNotFoundError({ providerID: error.backendID, message: error.message }),
+      "SessionAcpExternal.AccountContextMismatchError": (error: SessionAcpExternal.AccountContextMismatchError) =>
+        new InvalidRequestError({ field: "accountContext", message: error.message }),
+    }
+    const history = (sessionID: Session.ID, sync: boolean) =>
+      SessionAcpExternal.history(sessionID, sync).pipe(Effect.catchTags(authorizedErrors), bound)
     return handlers
+      .handle("acp.history", (ctx) => history(ctx.params.sessionID, false))
+      .handle("acp.syncHistory", (ctx) => history(ctx.params.sessionID, true))
+      .handle("acp.fork", (ctx) =>
+        bound(
+          SessionAcpExternal.forkExternalSession({
+            sessionID: ctx.params.sessionID,
+            accountContext: ctx.payload?.accountContext,
+          }),
+        ).pipe(
+          Effect.catchTags({
+            ...authorizedErrors,
+            "SessionAcpExternal.ForkUnsupportedError": (error) =>
+              new InvalidRequestError({ field: "sessionID", kind: "acpForkUnsupported", message: error.message }),
+            "SessionAcpExternal.ForkConflictError": (error) =>
+              new InvalidRequestError({ field: "sessionID", kind: "acpForkConflict", message: error.message }),
+          }),
+        ),
+      )
+      .handle("acp.unbind", (ctx) =>
+        bound(SessionAcpExternal.unbind(ctx.params.sessionID)).pipe(Effect.catchTags(errors)),
+      )
       .handle(
         "acp.backends",
         Effect.fnUntraced(function* () {
@@ -33,6 +89,7 @@ export const AcpHandler = HttpApiBuilder.group(Api, "server.acp", (handlers) =>
               backendID: ctx.params.backend,
               cursor: ctx.query.cursor,
             }).pipe(
+              bound,
               Effect.catchTag(
                 "SessionAcpExternal.FeatureDisabledError",
                 (error) => new ForbiddenError({ message: error.message }),
@@ -47,11 +104,7 @@ export const AcpHandler = HttpApiBuilder.group(Api, "server.acp", (handlers) =>
               ),
               Effect.catchTag(
                 "SessionAcpExternal.BackendUnavailableError",
-                (error) =>
-                  new ServiceUnavailableError({
-                    service: error.backendID,
-                    message: error.message,
-                  }),
+                errors["SessionAcpExternal.BackendUnavailableError"],
               ),
               Effect.catchTag(
                 "SessionAcpExternal.ListFailedError",
@@ -74,8 +127,7 @@ export const AcpHandler = HttpApiBuilder.group(Api, "server.acp", (handlers) =>
             title: ctx.payload.title,
             accountContext: ctx.payload.accountContext,
           }).pipe(
-            Effect.provideService(KV.Service, kv),
-            Effect.provideService(Session.Service, sessions),
+            bound,
             Effect.catchTag(
               "SessionAcpExternal.FeatureDisabledError",
               (error) => new ForbiddenError({ message: error.message }),

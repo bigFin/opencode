@@ -15267,6 +15267,144 @@ pub struct AcpOpenExternalResponse {
 /// Output of `Client::experimental_acp_open`.
 pub type ExperimentalAcpOpenOutput = AcpOpenExternalResponse;
 
+/// Input of `Client::experimental_acp_history`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAcpHistoryInput {
+    pub session_id: SessionID,
+}
+
+literal_enum! {
+AcpHistoryEntryVariant1Type {
+    User => "user",
+    Assistant => "assistant",
+    Thought => "thought",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpHistoryEntryVariant1 {
+    pub r#type: AcpHistoryEntryVariant1Type,
+    pub text: String,
+}
+
+literal_enum! {
+AcpHistoryEntryToolCallStatus {
+    Pending => "pending",
+    InProgress => "in_progress",
+    Completed => "completed",
+    Failed => "failed",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AcpHistoryEntryToolCall {
+    pub r#type: tag::ToolCall,
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<AcpHistoryEntryToolCallStatus>,
+}
+
+/// `AcpHistoryEntry`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AcpHistoryEntry {
+    Variant1(AcpHistoryEntryVariant1),
+    ToolCall(AcpHistoryEntryToolCall),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for AcpHistoryEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl AcpHistoryEntry {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("user") | Some("assistant") | Some("thought") => raw.variant().map(Self::Variant1),
+            Some("tool_call") => raw.variant().map(Self::ToolCall),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl AcpHistoryEntry {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Variant1(value) => value.r#type.as_str(),
+            Self::ToolCall(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AcpHistorySnapshot {
+    pub version: i64,
+    pub entries: Vec<AcpHistoryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AcpHistory {
+    #[serde(default)]
+    pub supported: Option<bool>,
+    #[serde(default)]
+    pub snapshot: Option<AcpHistorySnapshot>,
+    #[serde(
+        rename = "syncedAt",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub synced_at: Option<f64>,
+}
+
+/// Output of `Client::experimental_acp_history`.
+pub type ExperimentalAcpHistoryOutput = AcpHistory;
+
+/// Input of `Client::experimental_acp_sync_history`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAcpSyncHistoryInput {
+    pub session_id: SessionID,
+}
+
+/// Output of `Client::experimental_acp_sync_history`.
+pub type ExperimentalAcpSyncHistoryOutput = AcpHistory;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AcpForkExternalPayload {
+    #[serde(rename = "accountContext", default, skip_serializing_if = "Option::is_none")]
+    pub account_context: Option<String>,
+}
+
+/// Input of `Client::experimental_acp_fork`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAcpForkInput {
+    pub session_id: SessionID,
+    pub payload: AcpForkExternalPayload,
+}
+
+/// Output of `Client::experimental_acp_fork`.
+pub type ExperimentalAcpForkOutput = AcpOpenExternalResponse;
+
+/// Input of `Client::experimental_acp_unbind`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAcpUnbindInput {
+    pub session_id: SessionID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalAcpUnbindOutput {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    pub detached: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InvalidRequestError {
     #[serde(rename = "_tag")]
@@ -16133,7 +16271,7 @@ pub mod tag {
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
         Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
-        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
+        ToolCall = "tool_call", TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
         TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
         Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
         WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",

@@ -213,5 +213,9 @@
 "experimental.config.update":{"method":"PATCH","path":"/api/experimental/config","fields":[["shell","payload",true,null],["agents","payload",true,null],["experimental","payload",true,null]],"body":"object","reply":"empty"},
 "experimental.acp.backends":{"method":"GET","path":"/api/experimental/acp/backends","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "experimental.acp.sessions":{"method":"GET","path":"/api/experimental/acp/backends/:backend/sessions","fields":[["backend","params",false,"string"],["location","query",true,"{ directory: string? }?"],["cursor","query",true,"string?"]],"body":null,"reply":"json"},
-"experimental.acp.open":{"method":"POST","path":"/api/experimental/acp/backends/:backend/sessions/open","fields":[["backend","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionId","payload",false,null],["title","payload",true,null],["accountContext","payload",true,null]],"body":"object","reply":"json"}
+"experimental.acp.open":{"method":"POST","path":"/api/experimental/acp/backends/:backend/sessions/open","fields":[["backend","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionId","payload",false,null],["title","payload",true,null],["accountContext","payload",true,null]],"body":"object","reply":"json"},
+"experimental.acp.history":{"method":"GET","path":"/api/experimental/acp/sessions/:sessionID/history","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"json"},
+"experimental.acp.syncHistory":{"method":"POST","path":"/api/experimental/acp/sessions/:sessionID/history/sync","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"json"},
+"experimental.acp.fork":{"method":"POST","path":"/api/experimental/acp/sessions/:sessionID/fork","fields":[["sessionID","params",false,"string"],["payload","payload",false,null]],"body":"json","reply":"json"},
+"experimental.acp.unbind":{"method":"POST","path":"/api/experimental/acp/sessions/:sessionID/unbind","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"json"}
 }

@@ -295,4 +295,8 @@ impl Client {
     endpoint!(" `GET /api/experimental/acp/backends` (`backends`)", experimental_acp_backends, experimental_acp_backends_call, json, ExperimentalAcpBackendsOutput, input: ExperimentalAcpBackendsInput);
     endpoint!(" `GET /api/experimental/acp/backends/:backend/sessions` (`sessions`)", experimental_acp_sessions, experimental_acp_sessions_call, json, ExperimentalAcpSessionsOutput, input: ExperimentalAcpSessionsInput);
     endpoint!(" `POST /api/experimental/acp/backends/:backend/sessions/open` (`open`)", experimental_acp_open, experimental_acp_open_call, json, ExperimentalAcpOpenOutput, input: ExperimentalAcpOpenInput);
+    endpoint!(" `GET /api/experimental/acp/sessions/:sessionID/history` (`history`)", experimental_acp_history, experimental_acp_history_call, json, ExperimentalAcpHistoryOutput, input: ExperimentalAcpHistoryInput);
+    endpoint!(" `POST /api/experimental/acp/sessions/:sessionID/history/sync` (`syncHistory`)", experimental_acp_sync_history, experimental_acp_sync_history_call, json, ExperimentalAcpSyncHistoryOutput, input: ExperimentalAcpSyncHistoryInput);
+    endpoint!(" `POST /api/experimental/acp/sessions/:sessionID/fork` (`fork`)", experimental_acp_fork, experimental_acp_fork_call, json, ExperimentalAcpForkOutput, input: ExperimentalAcpForkInput);
+    endpoint!(" `POST /api/experimental/acp/sessions/:sessionID/unbind` (`unbind`)", experimental_acp_unbind, experimental_acp_unbind_call, json, ExperimentalAcpUnbindOutput, input: ExperimentalAcpUnbindInput);
 }

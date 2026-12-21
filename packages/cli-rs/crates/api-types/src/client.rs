@@ -2636,6 +2636,37 @@ pub fn experimental_acp_open(input: &ExperimentalAcpOpenInput) -> Call<Experimen
     call
 }
 
+/// `GET /api/experimental/acp/sessions/:sessionID/history` (`history`)
+pub fn experimental_acp_history(input: &ExperimentalAcpHistoryInput) -> Call<ExperimentalAcpHistoryOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
+    call.path = format!("/api/experimental/acp/sessions/{}/history", call.param(&input.session_id));
+    call
+}
+
+/// `POST /api/experimental/acp/sessions/:sessionID/history/sync` (`syncHistory`)
+pub fn experimental_acp_sync_history(
+    input: &ExperimentalAcpSyncHistoryInput,
+) -> Call<ExperimentalAcpSyncHistoryOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
+    call.path = format!("/api/experimental/acp/sessions/{}/history/sync", call.param(&input.session_id));
+    call
+}
+
+/// `POST /api/experimental/acp/sessions/:sessionID/fork` (`fork`)
+pub fn experimental_acp_fork(input: &ExperimentalAcpForkInput) -> Call<ExperimentalAcpForkOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
+    call.path = format!("/api/experimental/acp/sessions/{}/fork", call.param(&input.session_id));
+    call.json(&input.payload);
+    call
+}
+
+/// `POST /api/experimental/acp/sessions/:sessionID/unbind` (`unbind`)
+pub fn experimental_acp_unbind(input: &ExperimentalAcpUnbindInput) -> Call<ExperimentalAcpUnbindOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
+    call.path = format!("/api/experimental/acp/sessions/{}/unbind", call.param(&input.session_id));
+    call
+}
+
 /// Builds a request from its operation name and JSON input, or returns `None` for an unknown operation.
 #[cfg(feature = "probe")]
 pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_json::Value>, String>> {
@@ -3958,6 +3989,25 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 account_context: field(input, "accountContext")?,
             })
             .cast())
+        })()),
+        "experimental.acp.history" => Some((|| {
+            Ok(experimental_acp_history(&ExperimentalAcpHistoryInput { session_id: field(input, "sessionID")? }).cast())
+        })()),
+        "experimental.acp.syncHistory" => Some((|| {
+            Ok(experimental_acp_sync_history(&ExperimentalAcpSyncHistoryInput {
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.acp.fork" => Some((|| {
+            Ok(experimental_acp_fork(&ExperimentalAcpForkInput {
+                session_id: field(input, "sessionID")?,
+                payload: field(input, "payload")?,
+            })
+            .cast())
+        })()),
+        "experimental.acp.unbind" => Some((|| {
+            Ok(experimental_acp_unbind(&ExperimentalAcpUnbindInput { session_id: field(input, "sessionID")? }).cast())
         })()),
         _ => None,
     }

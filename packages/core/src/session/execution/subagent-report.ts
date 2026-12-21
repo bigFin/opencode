@@ -9,6 +9,7 @@ import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
+import type { SessionRunner } from "../runner/index.js"
 import type { SessionSchema } from "../schema.js"
 import type { SessionStore } from "../store.js"
 import { SubagentCompletion } from "../subagent-completion.js"
@@ -18,8 +19,7 @@ export type Outcome =
   | { readonly type: "failed"; readonly error: { readonly message: string } }
   | { readonly type: "interrupted"; readonly reason: "user" | "shutdown" }
 
-export type Period = {
-  readonly startedSeq: number
+export type Period = SessionRunner.Execution & {
   readonly boundGeneration?: number
   readonly subagentJoin?: boolean
 }
@@ -107,10 +107,8 @@ export const make = (deps: Deps) => {
   const finishing = new Set<SessionSchema.ID>()
   const pendingRechecks = new Set<SessionSchema.ID>()
   let settledVersion = 0
-  const joinEnabled = (
-    session: SessionSchema.ID | SessionSchema.Info,
-    options?: { readonly requireLive?: boolean },
-  ) => (deps.subagentJoinEnabled ? deps.subagentJoinEnabled(session, options) : Effect.succeed(false))
+  const joinEnabled = (session: SessionSchema.ID | SessionSchema.Info, options?: { readonly requireLive?: boolean }) =>
+    deps.subagentJoinEnabled ? deps.subagentJoinEnabled(session, options) : Effect.succeed(false)
   const pendingFor = (sessionID: SessionSchema.ID) =>
     deps.pending ? deps.pending(sessionID) : Effect.succeed([] as ReadonlyArray<SessionBackground.PendingInbox>)
   const blockingFor = (sessionID: SessionSchema.ID) =>
@@ -146,14 +144,14 @@ export const make = (deps: Deps) => {
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
     if (join) {
       // A corrupt message row must not abort the release or skip the outbox row.
-      const assistants = yield* deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
+      const assistants = yield* deps.store
+        .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
+        .pipe(Effect.result)
       if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
       if (assistants.success.length > 0) {
-        const joined = yield* SubagentCompletion.joinTexts(
-          sessionID,
-          assistants.success,
-          deps.store.messages,
-        ).pipe(Effect.result)
+        const joined = yield* SubagentCompletion.joinTexts(sessionID, assistants.success, deps.store.messages).pipe(
+          Effect.result,
+        )
         if (Result.isFailure(joined)) return { status: "error", body: joined.failure.message }
         return { status: "completed", body: joined.success }
       }
@@ -243,14 +241,15 @@ export const make = (deps: Deps) => {
         // The parent may be deleted in the microsecond after the read above, which surfaces as a
         // foreign-key defect from admission. Treat a missing parent as acknowledged work.
         Effect.catchDefect((defect) =>
-          deps.store.get(parentID).pipe(
-
-            Effect.flatMap((parent) =>
-              parent === undefined
-                ? deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false))
-                : Effect.die(defect),
+          deps.store
+            .get(parentID)
+            .pipe(
+              Effect.flatMap((parent) =>
+                parent === undefined
+                  ? deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false))
+                  : Effect.die(defect),
+              ),
             ),
-          ),
         ),
       )
       if (!delivered) return
@@ -431,9 +430,7 @@ export const make = (deps: Deps) => {
     const marker = initial ? CodeModeAgents.sessionMarker(sessionID, initial.metadata) : undefined
     const liveJob = flagOffAtDrain ? false : (yield* deps.jobs.get(sessionID))?.status === "running"
     const reportEligible =
-      initial?.parentID !== undefined &&
-      !Automation.isRunSession(sessionID) &&
-      (marker === undefined || liveJob)
+      initial?.parentID !== undefined && !Automation.isRunSession(sessionID) && (marker === undefined || liveJob)
     // joinEnabled acquires the Session's Location instance; root sessions, non-reporting
     // children, and failed turns whose Location is not already live skip it so a stuck
     // Location cannot deadlock settlement.
@@ -449,8 +446,7 @@ export const make = (deps: Deps) => {
                 ? yield* joinEnabled(initial, { requireLive: true })
                 : false
             : false
-    const savedAfterSeq =
-      join && priorHeld === undefined ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
+    const savedAfterSeq = join && priorHeld === undefined ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
     const holdEligible = join && shouldHoldOutcome(outcome) && reportEligible
     if (holdEligible) {
       const startedSeq = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
@@ -510,9 +506,7 @@ export const make = (deps: Deps) => {
     const jobState = earlyJobState ?? (yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration))
     // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
     if (
-      (!initial?.parentID ||
-        Automation.isRunSession(sessionID) ||
-        marker !== undefined) &&
+      (!initial?.parentID || Automation.isRunSession(sessionID) || marker !== undefined) &&
       jobState.mode === "none"
     ) {
       return {
@@ -584,5 +578,15 @@ export const make = (deps: Deps) => {
     return { mode: jobState.mode, commit, deliver }
   })
 
-  return { started, setJoin, clear, prepare, recheck, recheckAll, restoreHeld, cancelIdle }
+  return {
+    started,
+    setJoin,
+    clear,
+    prepare,
+    recheck,
+    recheckAll,
+    restoreHeld,
+    cancelIdle,
+    current: (sessionID: SessionSchema.ID) => periods.get(sessionID),
+  }
 }

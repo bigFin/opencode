@@ -409,6 +409,14 @@ import type {
   ExperimentalAcpSessionsOutput,
   ExperimentalAcpOpenInput,
   ExperimentalAcpOpenOutput,
+  ExperimentalAcpHistoryInput,
+  ExperimentalAcpHistoryOutput,
+  ExperimentalAcpSyncHistoryInput,
+  ExperimentalAcpSyncHistoryOutput,
+  ExperimentalAcpForkInput,
+  ExperimentalAcpForkOutput,
+  ExperimentalAcpUnbindInput,
+  ExperimentalAcpUnbindOutput,
 } from "../api/api.js"
 import { ClientError } from "./client-error.js"
 
@@ -2579,10 +2587,40 @@ const EndpointExperimentalAcpOpen = (raw: RawClient["server.acp"]) => (input: Ex
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalAcpHistory = (raw: RawClient["server.acp"]) => (input: ExperimentalAcpHistoryInput) =>
+  preserveEffect<ExperimentalAcpHistoryOutput>()(
+    raw["acp.history"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalAcpSyncHistory = (raw: RawClient["server.acp"]) => (input: ExperimentalAcpSyncHistoryInput) =>
+  preserveEffect<ExperimentalAcpSyncHistoryOutput>()(
+    raw["acp.syncHistory"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+type ExperimentalAcpForkRequest = Parameters<RawClient["server.acp"]["acp.fork"]>[0] & {
+  readonly responseMode?: "decoded-only"
+}
+const EndpointExperimentalAcpFork = (raw: RawClient["server.acp"]) => (input: ExperimentalAcpForkInput) =>
+  preserveEffect<ExperimentalAcpForkOutput>()(
+    raw["acp.fork"]({
+      params: { sessionID: input["sessionID"] },
+      payload: input["payload"],
+    } as ExperimentalAcpForkRequest).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalAcpUnbind = (raw: RawClient["server.acp"]) => (input: ExperimentalAcpUnbindInput) =>
+  preserveEffect<ExperimentalAcpUnbindOutput>()(
+    raw["acp.unbind"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const adaptGroupExperimentalAcp = (raw: RawClient["server.acp"]) => ({
   backends: EndpointExperimentalAcpBackends(raw),
   sessions: EndpointExperimentalAcpSessions(raw),
   open: EndpointExperimentalAcpOpen(raw),
+  history: EndpointExperimentalAcpHistory(raw),
+  syncHistory: EndpointExperimentalAcpSyncHistory(raw),
+  fork: EndpointExperimentalAcpFork(raw),
+  unbind: EndpointExperimentalAcpUnbind(raw),
 })
 
 const adaptClient = (raw: RawClient) => {

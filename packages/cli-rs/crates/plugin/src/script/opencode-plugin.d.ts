@@ -1049,6 +1049,31 @@ declare module "opencode:plugin" {
     accountContext?: string
   }
 
+  export type AcpForkExternalPayload = {
+    accountContext?: string
+  }
+
+  export type AcpHistory = {
+    supported: boolean | null
+    snapshot: AcpHistorySnapshot | null
+    syncedAt?: number | "Infinity" | "-Infinity" | "NaN"
+  }
+
+  export type AcpHistoryEntry = {
+    type: "user" | "assistant" | "thought"
+    text: string
+  } | {
+    type: "tool_call"
+    toolCallId: string
+    title: string
+    status?: "pending" | "in_progress" | "completed" | "failed"
+  }
+
+  export type AcpHistorySnapshot = {
+    version: 1
+    entries: AcpHistoryEntry[]
+  }
+
   export type AcpOpenExternalResponse = {
     session: SessionInfo
     created: boolean
@@ -5042,6 +5067,13 @@ declare module "opencode:plugin" {
           location: LocationPublicRef
           data: AcpBackendInfo[]
         }>
+        fork: (input: {
+          sessionID: string
+          payload: AcpForkExternalPayload
+        }) => Promise<AcpOpenExternalResponse>
+        history: (input: {
+          sessionID: string
+        }) => Promise<AcpHistory>
         open: (input: {
           backend: string
           location?: { directory?: string }
@@ -5056,6 +5088,15 @@ declare module "opencode:plugin" {
         }) => Promise<{
           location: LocationPublicRef
           data: AcpExternalSessionList
+        }>
+        syncHistory: (input: {
+          sessionID: string
+        }) => Promise<AcpHistory>
+        unbind: (input: {
+          sessionID: string
+        }) => Promise<{
+          sessionID: SessionID
+          detached: true
         }>
       }
       artifacts: {

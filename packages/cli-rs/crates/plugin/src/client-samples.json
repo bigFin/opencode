@@ -213,5 +213,9 @@
 "experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"env_secrets":true}},
 "experimental.acp.backends":{"location":{"directory":"s3"}},
 "experimental.acp.sessions":{"backend":"s0","location":{"directory":"s3"},"cursor":"s1"},
-"experimental.acp.open":{"backend":"s0","location":{"directory":"s3"},"sessionId":"s0","title":"s0","accountContext":"s0"}
+"experimental.acp.open":{"backend":"s0","location":{"directory":"s3"},"sessionId":"s0","title":"s0","accountContext":"s0"},
+"experimental.acp.history":{"sessionID":"s0"},
+"experimental.acp.syncHistory":{"sessionID":"s0"},
+"experimental.acp.fork":{"sessionID":"s0","payload":{"accountContext":"s2"}},
+"experimental.acp.unbind":{"sessionID":"s0"}
 }
