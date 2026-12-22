@@ -17,6 +17,7 @@ pub(super) fn field(
     scoped: bool,
     external_scope: Option<&Scope>,
 ) -> El {
+    let toggle = external::search_toggle(s, p, external_scope);
     let external_scope = external_scope.cloned();
     let open = s.home_search_open();
     let open_search = open.then(|| {
@@ -99,9 +100,15 @@ pub(super) fn field(
                 .child(icon(&ic::CLOSE, glyph).color(p.icon_muted)),
         );
     }
-    // searchScope: the project picker in the field (oute.tsx scoped).
-    if scoped {
+    if let Some(toggle) = toggle {
         if !s.search.text.is_empty() {
+            field = field.child(el().key("ext-divider").mx(2.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden());
+        }
+        field = field.child(toggle);
+    }
+    // searchScope: the project picker in the field (`route.tsx` scoped).
+    if scoped {
+        if !s.search.text.is_empty() || matches!(*s.source, crate::Source::Live { .. }) {
             field = field.child(el().key("scope-divider").mx(2.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden());
         }
         field = field.child(super::projects::scope_trigger(s, p, selected));

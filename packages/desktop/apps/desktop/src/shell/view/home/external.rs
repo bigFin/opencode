@@ -15,16 +15,14 @@ use crate::view::{UI_MED, UI_SMALL};
 use rune_theme_opencode::icons as ic;
 
 const BAR_KEY: &str = "home-external-wrap";
-const COMPACT_BAR_H: f32 = 34.0;
+const COMPACT_BAR_H: f32 = 38.0;
 
 pub(super) fn bar_height(s: &App) -> f32 {
-    if !matches!(*s.source, crate::Source::Live { .. }) {
+    if !matches!(*s.source, crate::Source::Live { .. }) || !s.kernel.slots.untracked(&EXTERNAL_SESSIONS).enabled {
         0.0
-    } else if !s.kernel.slots.untracked(&EXTERNAL_SESSIONS).enabled {
-        COMPACT_BAR_H
     } else {
-        // Harness chips can wrap and Attach can expand; align New session, headings and the
-        // scrollbar to the actual height of the shared sticky header.
+        // Only the compact harness/action toolbar lives in the sticky header; Attach and status
+        // notices flow above the list so they never bloat sticky scroll space.
         rune::memo::layout_with(BAR_KEY, |r| r[3]).unwrap_or(COMPACT_BAR_H)
     }
 }
@@ -35,16 +33,18 @@ fn chip(p: &Pal, key: impl Into<String>, label: impl Into<String>, active: bool,
         .key(key.into())
         .role("button")
         .label(label_str.clone())
-        .h(26.0)
-        .px(9.0)
+        .h(24.0)
+        .px(8.0)
         .gap(5.0)
         .center_y()
-        .radius(6.0)
+        .radius(5.0)
         .focus_inset(p)
-        .preserve_focus_on_press(true)
-        .fill(if active { p.pressed } else { p.layer1 });
+        .preserve_focus_on_press(true);
+    if active {
+        r = r.fill(p.layer2);
+    }
     if !disabled {
-        r = r.hover(if active { p.pressed } else { p.hover }).press(p.pressed);
+        r = r.hover(if active { p.layer2 } else { p.hover }).press(p.pressed);
     }
     let ink = if disabled {
         p.faint
@@ -56,245 +56,277 @@ fn chip(p: &Pal, key: impl Into<String>, label: impl Into<String>, active: bool,
     r.child(text(label_str).font(if active { UI_MED } else { UI_SMALL }).color(ink))
 }
 
-/// Filter bar sitting right below the All-sessions search field:
-/// one quiet "External sessions" toggle chip when off; harness filter pills, Refresh,
-/// and inline "Attach by ID" expansion when on.
+/// Quiet toggle tucked into the trailing edge of Home's search bar so Home stays completely
+/// stock-height and uncluttered when External sessions is off.
+pub(super) fn search_toggle(s: &App, p: &Pal, scope: Option<&Scope>) -> Option<El> {
+    if !matches!(*s.source, crate::Source::Live { .. }) {
+        return None;
+    }
+    let ext = s.kernel.slots.get(&EXTERNAL_SESSIONS);
+    let data = scope.and_then(|scope| ext.state_for(scope)).and_then(State::data);
+    let mut toggle = row()
+        .key("home-external-toggle")
+        .role("button")
+        .label("External sessions")
+        .h(24.0)
+        .px(7.0)
+        .gap(5.0)
+        .center_y()
+        .radius(4.0)
+        .focus_inset(p)
+        .preserve_focus_on_press(true)
+        .hover(if ext.enabled { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_external_sessions(tx))
+        .child(icon(&ic::CONSOLE, 13.0).color(if ext.enabled { p.text } else { p.icon_muted }))
+        .child(text("External").font(if ext.enabled { UI_MED } else { UI_SMALL }).color(if ext.enabled { p.text } else { p.muted }));
+    if ext.enabled {
+        toggle = toggle.fill(p.pressed);
+        if let Some(data) = data.filter(|data| data.count() != 0) {
+            toggle = toggle.child(text(data.count().to_string()).font(UI_SMALL).color(p.faint));
+        }
+    }
+    Some(toggle)
+}
+
+/// Compact sticky toolbar shown below the search bar only while External sessions is enabled:
+/// harness filter tabs on the left, quiet Refresh / Attach ID actions on the right.
 pub(super) fn filter_bar(s: &App, p: &Pal, scope: Option<&Scope>) -> Option<El> {
     if !matches!(*s.source, crate::Source::Live { .. }) {
         return None;
     }
     let ext = s.kernel.slots.get(&EXTERNAL_SESSIONS);
-    let state = scope.and_then(|scope| ext.state_for(scope));
+    if !ext.enabled {
+        return None;
+    }
+    let scope = scope?;
+    let state = ext.state_for(scope);
     let data = state.and_then(State::data);
     let backends = data.map(|data| data.backends.as_slice()).unwrap_or_default();
     let opening = state.and_then(State::opening).is_some();
     let loading = !matches!(state, Some(State::Ready { .. } | State::Unsupported { .. } | State::Failed { .. }));
     let ready = matches!(state, Some(State::Ready { .. }));
 
-    let mut toggle = row()
-        .key("home-external-toggle")
-        .role("button")
-        .label("External sessions")
-        .h(26.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .fill(if ext.enabled { p.pressed } else { p.layer1 })
-        .hover(if ext.enabled { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_external_sessions(tx))
-        .child(icon(&ic::CONSOLE, 14.0).color(if ext.enabled { p.text } else { p.icon_muted }))
-        .child(text("External sessions").font(if ext.enabled { UI_MED } else { UI_SMALL }).color(if ext.enabled {
-            p.text
-        } else {
-            p.muted
-        }));
-
-    if let Some(data) = data.filter(|data| data.count() != 0) {
-        toggle = toggle.child(text(data.count().to_string()).font(UI_SMALL).color(p.faint));
+    let mut left = row().key("home-external-filters").flex_wrap().gap(4.0).center_y();
+    if !backends.is_empty() {
+        let all_active = ext.backend_filter.is_none();
+        let all_scope = scope.clone();
+        left = left.child(
+            chip(p, "home-external-backend-all", "All", all_active, false)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.set_external_backend_filter(&all_scope, None, tx)),
+        );
+        for backend in backends {
+            let scope = scope.clone();
+            let id = backend.id.clone();
+            let active = ext.backend_filter.as_deref() == Some(backend.id.as_str());
+            left = left.child(
+                chip(p, format!("home-external-backend-{}", backend.id), backend.name.clone(), active, false)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.set_external_backend_filter(&scope, Some(id.clone()), tx)),
+            );
+        }
+    } else if loading {
+        left = left.child(text("Loading external sessions…").key("home-external-status").font(UI_SMALL).color(p.muted).px(4.0));
     }
 
-    let mut bar = row().key("home-external-bar").w_full().flex_wrap().gap(6.0).center_y().child(toggle);
+    let mut right = row().key("home-external-actions").gap(4.0).center_y();
+    let busy = loading || opening || data.is_some_and(|data| data.discovering());
+    let mut refresh = chip(p, "home-external-refresh", "Refresh", false, busy);
+    if !busy {
+        let scope = scope.clone();
+        refresh = refresh.on_press(move |s: &mut App, tx: &mut Tx| s.reload_external_sessions(&scope, tx));
+    }
+    right = right.child(refresh);
 
-    if let Some(scope) = scope {
-        if !backends.is_empty() {
-            let all_active = ext.backend_filter.is_none();
-            let all_scope = scope.clone();
-            bar = bar.child(
-                chip(p, "home-external-backend-all", "All", all_active, false)
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.set_external_backend_filter(&all_scope, None, tx)),
-            );
+    if !backends.is_empty() {
+        let scope = scope.clone();
+        let mut attach = chip(p, "home-external-attach-toggle", "Attach ID", ext.attach_backend.is_some(), !ready || opening);
+        if ready && !opening {
+            attach = attach.on_press(move |s: &mut App, tx: &mut Tx| s.toggle_external_attach(&scope, tx));
+        }
+        right = right.child(attach);
+    }
+
+    let bar = row().key("home-external-bar").w_full().flex_wrap().justify_between().gap(8.0).center_y().child(left).child(right);
+    Some(col().key(BAR_KEY).w_full().pt(10.0).pb(4.0).child(bar))
+}
+
+/// Non-sticky Attach-by-ID panel and status/error notices rendered above the session list
+/// so expanding Attach never crowds the sticky search header.
+pub(super) fn below_header(s: &App, p: &Pal, scope: Option<&Scope>) -> Option<El> {
+    if !matches!(*s.source, crate::Source::Live { .. }) {
+        return None;
+    }
+    let ext = s.kernel.slots.get(&EXTERNAL_SESSIONS);
+    if !ext.enabled {
+        return None;
+    }
+    let scope = scope?;
+    let state = ext.state_for(scope);
+    let data = state.and_then(State::data);
+    let backends = data.map(|data| data.backends.as_slice()).unwrap_or_default();
+    let opening = state.and_then(State::opening).is_some();
+    let ready = matches!(state, Some(State::Ready { .. }));
+
+    let mut items: Vec<El> = Vec::new();
+
+    if data.is_some() && ext.attach_backend.is_some() && !backends.is_empty() {
+        let mut attach_col = col().key("home-external-attach-box").w_full().padding(10.0).gap(8.0).radius(8.0).fill(p.layer1);
+
+        if backends.len() > 1 {
+            let mut picker = row().key("home-external-attach-backends").w_full().flex_wrap().gap(6.0).center_y();
+            picker = picker.child(text("Harness:").font(UI_SMALL).color(p.muted));
             for backend in backends {
                 let scope = scope.clone();
                 let id = backend.id.clone();
-                let active = ext.backend_filter.as_deref() == Some(backend.id.as_str());
-                bar = bar.child(
-                    chip(p, format!("home-external-backend-{}", backend.id), backend.name.clone(), active, false)
-                        .on_press(move |s: &mut App, tx: &mut Tx| s.set_external_backend_filter(&scope, Some(id.clone()), tx)),
+                let selected = ext.attach_backend.as_deref() == Some(backend.id.as_str());
+                let mut choice = chip(
+                    p,
+                    format!("home-external-attach-backend-{}", backend.id),
+                    backend.name.clone(),
+                    selected,
+                    !ready || opening,
                 );
+                if ready && !opening {
+                    choice = choice.on_press(move |s: &mut App, tx: &mut Tx| s.set_external_attach_backend(&scope, id.clone(), tx));
+                }
+                picker = picker.child(choice);
             }
+            attach_col = attach_col.child(picker);
         }
 
-        let busy = loading || opening || data.is_some_and(|data| data.discovering());
-        let mut refresh = chip(p, "home-external-refresh", "Refresh", false, busy);
-        if !busy {
-            let scope = scope.clone();
-            refresh = refresh.on_press(move |s: &mut App, tx: &mut Tx| s.reload_external_sessions(&scope, tx));
-        }
-        bar = bar.child(refresh);
+        let needs_project = scope.attach_needs_project();
+        let can_submit = ready && !needs_project && ext.attach_id().is_some() && !opening && s.can_write();
+        let keyboard_scope = scope.clone();
+        let input_row = row()
+            .key("home-external-attach-row")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                row()
+                    .key("home-external-attach-field")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .h(32.0)
+                    .px(10.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(p.search_bg)
+                    .child(
+                        session_view::style::field(&ext.attach_input, HOME)
+                            .key("home-external-attach-input")
+                            .label("Paste external session ID")
+                            .single_line()
+                            .grow(1.0)
+                            .shrink()
+                            .h(24.0)
+                            .color(p.text)
+                            .placeholder("Paste external session ID…", p.faint)
+                            .caret(p.text, p.selection)
+                            .selection_style(p.field_selection)
+                            .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&EXTERNAL_SESSIONS).attach_input)
+                            .on_input_change(|s: &mut App, tx: &mut Tx| {
+                                s.kernel.slots.get_mut(&EXTERNAL_SESSIONS).attach_edited();
+                                tx.instant();
+                            })
+                            .on_input_key(move |s: &mut App, ev, tx| {
+                                if plain_enter(ev) && !s.kernel.slots.get(&EXTERNAL_SESSIONS).attach_input.is_composing() {
+                                    s.submit_external_attach(&keyboard_scope, tx);
+                                    return true;
+                                }
+                                false
+                            }),
+                    ),
+            )
+            .child({
+                let label = if opening { "Opening…" } else { "Open session" };
+                let mut btn = chip(p, "home-external-attach-open", label, can_submit, !can_submit);
+                if can_submit {
+                    let scope = scope.clone();
+                    btn = btn.on_press(move |s: &mut App, tx: &mut Tx| s.submit_external_attach(&scope, tx));
+                }
+                btn
+            });
 
-        if !backends.is_empty() {
-            let scope = scope.clone();
-            let mut attach = chip(p, "home-external-attach-toggle", "Attach by ID", ext.attach_backend.is_some(), !ready || opening);
-            if ready && !opening {
-                attach = attach.on_press(move |s: &mut App, tx: &mut Tx| s.toggle_external_attach(&scope, tx));
-            }
-            bar = bar.child(attach);
-        }
+        attach_col = attach_col.child(input_row).child(
+            text(if needs_project {
+                SELECT_ATTACH_PROJECT
+            } else {
+                "Attaches without sending a prompt. Project matching depends on the harness."
+            })
+            .font(UI_SMALL)
+            .color(if needs_project { p.danger } else { p.faint })
+            .wrap(),
+        );
+        items.push(attach_col);
     }
 
-    let mut wrap = col().key(BAR_KEY).w_full().pb(8.0).gap(6.0).child(bar);
+    if let Some(err) =
+        data.and_then(|data| data.open_error.as_deref().filter(|err| *err != SELECT_ATTACH_PROJECT).or(data.partial_error.as_deref()))
+    {
+        items.push(text(err.to_owned()).key("home-external-error").font(UI_SMALL).color(p.danger).wrap().px(4.0));
+    }
 
-    if let Some(scope) = scope {
-        if data.is_some() && ext.attach_backend.is_some() && !backends.is_empty() {
-            let mut attach_col = col().key("home-external-attach-box").w_full().padding(10.0).gap(8.0).radius(8.0).fill(p.layer1);
-
-            if backends.len() > 1 {
-                let mut picker = row().key("home-external-attach-backends").w_full().flex_wrap().gap(6.0).center_y();
-                picker = picker.child(text("Harness:").font(UI_SMALL).color(p.muted));
-                for backend in backends {
-                    let scope = scope.clone();
-                    let id = backend.id.clone();
-                    let selected = ext.attach_backend.as_deref() == Some(backend.id.as_str());
-                    let mut choice = chip(
-                        p,
-                        format!("home-external-attach-backend-{}", backend.id),
-                        backend.name.clone(),
-                        selected,
-                        !ready || opening,
-                    );
-                    if ready && !opening {
-                        choice =
-                            choice.on_press(move |s: &mut App, tx: &mut Tx| s.set_external_attach_backend(&scope, id.clone(), tx));
-                    }
-                    picker = picker.child(choice);
-                }
-                attach_col = attach_col.child(picker);
+    match state {
+        None | Some(State::Loading { .. }) => {
+            if !backends.is_empty() {
+                items.push(text("Loading external sessions…").key("home-external-status").font(UI_SMALL).color(p.muted).px(4.0));
             }
-
-            let needs_project = scope.attach_needs_project();
-            let can_submit = ready && !needs_project && ext.attach_id().is_some() && !opening && s.can_write();
-            let keyboard_scope = scope.clone();
-            let input_row = row()
-                .key("home-external-attach-row")
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    row()
-                        .key("home-external-attach-field")
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .h(32.0)
-                        .px(10.0)
-                        .center_y()
-                        .radius(6.0)
-                        .fill(p.search_bg)
-                        .child(
-                            session_view::style::field(&ext.attach_input, HOME)
-                                .key("home-external-attach-input")
-                                .label("Paste external session ID")
-                                .single_line()
-                                .grow(1.0)
-                                .shrink()
-                                .h(24.0)
-                                .color(p.text)
-                                .placeholder("Paste external session ID…", p.faint)
-                                .caret(p.text, p.selection)
-                                .selection_style(p.field_selection)
-                                .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&EXTERNAL_SESSIONS).attach_input)
-                                .on_input_change(|s: &mut App, tx: &mut Tx| {
-                                    s.kernel.slots.get_mut(&EXTERNAL_SESSIONS).attach_edited();
-                                    tx.instant();
-                                })
-                                .on_input_key(move |s: &mut App, ev, tx| {
-                                    if plain_enter(ev) && !s.kernel.slots.get(&EXTERNAL_SESSIONS).attach_input.is_composing() {
-                                        s.submit_external_attach(&keyboard_scope, tx);
-                                        return true;
-                                    }
-                                    false
-                                }),
-                        ),
-                )
-                .child({
-                    let label = if opening { "Opening…" } else { "Open session" };
-                    let mut btn = chip(p, "home-external-attach-open", label, can_submit, !can_submit);
-                    if can_submit {
-                        let scope = scope.clone();
-                        btn = btn.on_press(move |s: &mut App, tx: &mut Tx| s.submit_external_attach(&scope, tx));
-                    }
-                    btn
-                });
-
-            attach_col = attach_col.child(input_row).child(
-                text(if needs_project {
-                    SELECT_ATTACH_PROJECT
-                } else {
-                    "Attaches without sending a prompt. Project matching depends on the harness."
-                })
-                .font(UI_SMALL)
-                .color(if needs_project { p.danger } else { p.faint })
-                .wrap(),
+        }
+        Some(State::Unsupported { .. }) => {
+            items.push(
+                text("This OpenCode server does not support external ACP session listing.")
+                    .key("home-external-status")
+                    .font(UI_SMALL)
+                    .color(p.danger)
+                    .wrap()
+                    .px(4.0),
             );
-            wrap = wrap.child(attach_col);
         }
-
-        if let Some(err) = data
-            .and_then(|data| data.open_error.as_deref().filter(|err| *err != SELECT_ATTACH_PROJECT).or(data.partial_error.as_deref()))
-        {
-            wrap = wrap.child(text(err.to_owned()).key("home-external-error").font(UI_SMALL).color(p.danger).wrap().px(4.0));
+        Some(State::Failed { message, .. }) => {
+            items.push(text(message.clone()).key("home-external-status").font(UI_SMALL).color(p.danger).wrap().px(4.0));
         }
-
-        match state {
-            None | Some(State::Loading { .. }) => {
-                wrap =
-                    wrap.child(text("Loading external sessions…").key("home-external-status").font(UI_SMALL).color(p.muted).px(4.0));
+        Some(State::Ready { data, .. }) => {
+            if data.discovering() {
+                items.push(text("Loading more harnesses…").key("home-external-status").font(UI_SMALL).color(p.muted).px(4.0));
             }
-            Some(State::Unsupported { .. }) => {
-                wrap = wrap.child(
-                    text("This OpenCode server does not support external ACP session listing.")
+            if !s.can_write() {
+                items.push(
+                    text("Server is read-only: you can browse external sessions, but opening is disabled.")
+                        .key("home-external-readonly")
+                        .font(UI_SMALL)
+                        .color(p.muted)
+                        .wrap()
+                        .px(4.0),
+                );
+            } else if backends.is_empty() {
+                items.push(
+                    text("No ACP harnesses are enabled on this server.")
                         .key("home-external-status")
                         .font(UI_SMALL)
-                        .color(p.danger)
+                        .color(p.muted)
+                        .px(4.0),
+                );
+            } else if !data.unlistable_backends.is_empty() {
+                let names: Vec<&str> = data.unlistable_backends.iter().map(|b| b.name.as_str()).collect();
+                items.push(
+                    text(format!("{} does not advertise session listing — use Attach ID.", names.join(", ")))
+                        .key("home-external-unlistable")
+                        .font(UI_SMALL)
+                        .color(p.faint)
                         .wrap()
                         .px(4.0),
                 );
             }
-            Some(State::Failed { message, .. }) => {
-                wrap = wrap.child(text(message.clone()).key("home-external-status").font(UI_SMALL).color(p.danger).wrap().px(4.0));
-            }
-            Some(State::Ready { data, .. }) => {
-                if data.discovering() {
-                    wrap =
-                        wrap.child(text("Loading more harnesses…").key("home-external-status").font(UI_SMALL).color(p.muted).px(4.0));
-                }
-                if !s.can_write() {
-                    wrap = wrap.child(
-                        text("Server is read-only: you can browse external sessions, but opening is disabled.")
-                            .key("home-external-readonly")
-                            .font(UI_SMALL)
-                            .color(p.muted)
-                            .wrap()
-                            .px(4.0),
-                    );
-                } else if backends.is_empty() {
-                    wrap = wrap.child(
-                        text("No ACP harnesses are enabled on this server.")
-                            .key("home-external-status")
-                            .font(UI_SMALL)
-                            .color(p.muted)
-                            .px(4.0),
-                    );
-                } else if !data.unlistable_backends.is_empty() {
-                    let names: Vec<&str> = data.unlistable_backends.iter().map(|b| b.name.as_str()).collect();
-                    wrap = wrap.child(
-                        text(format!("{} does not advertise session listing — use Attach by ID.", names.join(", ")))
-                            .key("home-external-unlistable")
-                            .font(UI_SMALL)
-                            .color(p.faint)
-                            .wrap()
-                            .px(4.0),
-                    );
-                }
-            }
-            Some(State::Disabled) => {}
         }
+        Some(State::Disabled) => {}
     }
 
-    Some(wrap)
+    if items.is_empty() {
+        return None;
+    }
+    Some(col().key("home-external-below").w_full().pb(8.0).gap(6.0).children(items))
 }
 
 pub(super) fn plain_enter(ev: &KeyEvent) -> bool {

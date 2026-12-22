@@ -28,10 +28,11 @@ pub(super) fn sessions_column(
     let mut header =
         col().key("home-sessions-header").w_full().pt(tier.pick(24.0, 48.0)).pb(tier.pick(4.0, 12.0)).fill(p.bg_base).sticky_top(0.0);
     let home_main = crate::plugin_host::home_main_slots(s, p);
+    let ext_below = external::below_header(s, p, external_scope);
     let (ext_buckets, ext_has_more) = external::bucketed_entries(s, external_scope);
     let ext_labels = crate::external_sessions::disambiguated_titles(&ext_buckets.iter().flatten().copied().collect::<Vec<_>>());
     let has_any_external = ext_buckets.iter().any(|b| !b.is_empty());
-    let has_above_list = !home_main.is_empty();
+    let has_above_list = !home_main.is_empty() || ext_below.is_some();
     let show_new_btn = (!groups.is_empty() || has_any_external) && can_create;
     header = header
         .child(search::field(s, p, selected, width, window_h, tier == Tier::Narrow, scoped, external_scope).paint_order(1))
@@ -237,6 +238,7 @@ pub(super) fn sessions_column(
     let column = if tier == Tier::Wide { column.max_w(SESSIONS_MAX) } else { column };
     column
         .child(header)
+        .children(ext_below)
         .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().pb(12.0).gap(8.0).children(home_main)))
         .child(list)
         .scroll_bar_hover("home")
