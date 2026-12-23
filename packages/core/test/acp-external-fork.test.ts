@@ -42,7 +42,6 @@ import fs from "node:fs"
 import readline from "node:readline"
 const append = (file, entry) => fs.appendFileSync(file, JSON.stringify(entry) + "\n")
 append("spawn", process.pid)
-if (process.env.OPENCODE_ACP_CODEMODE_BRIDGE !== undefined) throw Error("Unexpected Code Mode bridge marker")
 const write = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n")
 let initializeAfterPermission
 readline.createInterface({ input: process.stdin }).on("line", line => {
@@ -123,7 +122,6 @@ const fixture = (listed = true) =>
         unavailable: state.unavailable,
         env: {
           ...process.env,
-          OPENCODE_ACP_CODEMODE_BRIDGE: "1",
           CAPABILITY: state.capability,
           CHILD: state.child,
           INIT: state.init,

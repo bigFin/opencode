@@ -71,7 +71,6 @@ import { Permission } from "../../permission.js"
 import type { PermissionPolicy } from "../../permission/policy.js"
 import { ToolOutput } from "../../tool-output.js"
 import { AcpToolBridge } from "./bridge.js"
-import { extractText } from "./tool.js"
 import { SubagentTool } from "../../tool/plugin/subagent.js"
 import { McpInstructions } from "../../mcp/instructions.js"
 import { generateTitle } from "./title.js"
@@ -624,8 +623,6 @@ export const make = Effect.gen(function* () {
         if (accountChanged()) throw accountChangedError()
         const openedAtInvalidationSeq = invalidationSeq
         const bridge = bridgeSelection ? await AcpToolBridge.start(bridgeSelection, backend.bridgeToolMeta) : undefined
-        const bridgesCodeMode = bridge !== undefined && AcpToolBridge.hasCodeModeExecute(bridgeSelection)
-        const connectEnv = AcpToolBridge.applyCodeModeBridgeEnv(account?.env, bridgesCodeMode)
         const instructions = bridge && AcpToolBridge.routingInstructions(bridge.toolNames)
         const systemPromptMeta = backend.systemPromptMeta
         let metadataSent = false
@@ -652,7 +649,7 @@ export const make = Effect.gen(function* () {
             AbortSignal.any([setupSignal, AbortSignal.timeout(SETUP_MS)]),
             resume && options.writer.onSpawn ? { ...resume, onSpawn: options.writer.onSpawn } : resume,
             bridge ? [bridge.mcpServer] : undefined,
-            connectEnv,
+            account?.env,
             instructions && systemPromptMeta
               ? (initialized) => {
                   if (initialized.agentCapabilities?.mcpCapabilities?.http !== true) return
@@ -1602,18 +1599,16 @@ export const make = Effect.gen(function* () {
                           { signal: askSignal },
                         ).catch(() => false)
                       },
-                      (id, update, toolInput, bridgeMetadata) => {
-                        const outputText = extractText(update.content)
-                        return enqueue(
+                      (id, update, toolInput, bridgeMetadata, outputText) =>
+                        enqueue(
                           segment.publisher.progress(id, {
+                            ...(bridgeMetadata ?? {}),
                             title: update.title ?? null,
                             acpStatus: update.status ?? null,
                             ...(outputText !== undefined ? { output: outputText } : {}),
                             ...(toolInput && Object.keys(toolInput).length > 0 ? { acpInput: toolInput } : {}),
-                            ...(bridgeMetadata ?? {}),
                           }),
-                        )
-                      },
+                        ),
                       signal,
                       {
                         noticePrefix: input.backend.noticePrefix,

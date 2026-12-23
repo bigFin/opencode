@@ -24,8 +24,6 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { AcpBackend, type Peer } from "@opencode/core/session/acp/backend"
-import { AcpToolBridge } from "@opencode/core/session/acp/bridge"
-import { connect } from "#acp-connection"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -132,14 +130,13 @@ const makeRuntime = (directory: string, backend: AcpBackend.Descriptor) => {
   )
 }
 
-describe("ACP Code Mode bridge progress and coexistence env", () => {
+describe("ACP Code Mode bridge progress", () => {
   it.live(
-    "streams live Code Mode toolCalls progress, preserves it across ACP updates, forwards incremental external tool_call_update content, and exports OPENCODE_ACP_CODEMODE_BRIDGE=1",
+    "streams live Code Mode toolCalls progress, preserves it across ACP updates, and forwards changed external tool_call_update content without duplicate re-emission",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const dir = (yield* tmpdirScoped()).path
-          const connectEnvs: Array<NodeJS.ProcessEnv | undefined> = []
           let releaseStepOne!: () => void
           const stepOneGate = new Promise<void>((resolve) => {
             releaseStepOne = resolve
@@ -173,8 +170,7 @@ describe("ACP Code Mode bridge progress and coexistence env", () => {
               return { model: ref, modelID: ref.id }
             },
             loadTools: async () => antigravityTools,
-            connect: async (_command, _cwd, client, _signal, _resume, mcpServers, env) => {
-              connectEnvs.push(env)
+            connect: async (_command, _cwd, client, _signal, _resume, mcpServers) => {
               const sessionId = "acp_codemode_1"
               const attached = (mcpServers ?? []) as ReadonlyArray<{
                 readonly type?: string
@@ -244,28 +240,29 @@ describe("ACP Code Mode bridge progress and coexistence env", () => {
                     params: { name: "execute", arguments: { code: script } },
                   })
 
-                  // Deterministically wait for the live Code Mode progress event while step_one is blocked.
-                  await withTimeout(runningToolCallsPromise, 2_000, "live Code Mode progress")
+                  try {
+                    await withTimeout(runningToolCallsPromise, 2_000, "live Code Mode progress")
 
-                  // Send a non-terminal ACP update while step_one is still blocked; verify toolCalls survive.
-                  client.sessionUpdate({
-                    sessionId,
-                    update: {
-                      sessionUpdate: "tool_call_update",
-                      toolCallId,
-                      status: "in_progress",
-                    },
-                  })
-                  const preserved = await withTimeout(
-                    inProgressWithToolCallsPromise,
-                    2_000,
-                    "in_progress update preserving toolCalls",
-                  )
-                  const runningCall = (preserved.toolCalls as ReadonlyArray<{ tool?: string; status?: string }>)[0]
-                  expect(runningCall?.tool).toContain("step_one")
-                  expect(runningCall?.status).toBe("running")
+                    client.sessionUpdate({
+                      sessionId,
+                      update: {
+                        sessionUpdate: "tool_call_update",
+                        toolCallId,
+                        status: "in_progress",
+                      },
+                    })
+                    const preserved = await withTimeout(
+                      inProgressWithToolCallsPromise,
+                      2_000,
+                      "in_progress update preserving toolCalls",
+                    )
+                    const runningCall = (preserved.toolCalls as ReadonlyArray<{ tool?: string; status?: string }>)[0]
+                    expect(runningCall?.tool).toContain("step_one")
+                    expect(runningCall?.status).toBe("running")
+                  } finally {
+                    releaseStepOne()
+                  }
 
-                  releaseStepOne()
                   const response = await callPromise
                   executeCompleted = true
                   expect(response.result?.isError).not.toBe(true)
@@ -285,7 +282,7 @@ describe("ACP Code Mode bridge progress and coexistence env", () => {
                     },
                   })
 
-                  // Exercise an external MCP tool starting with no content, then streaming incremental tool_call_update text.
+                  // Exercise an external MCP tool starting with no content, streaming changed text, then a status-only update.
                   client.sessionUpdate({
                     sessionId,
                     update: {
@@ -431,213 +428,11 @@ describe("ACP Code Mode bridge progress and coexistence env", () => {
             yield* sessions.wait(session.id)
           }).pipe(Effect.provide(runtime))
 
-          expect(connectEnvs).toHaveLength(1)
-          expect(connectEnvs[0]?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBe("1")
-
           const externalOutputs = observedProgress
             .filter((entry) => entry.metadata.title === "External MCP")
             .map((entry) => entry.metadata.output)
-          expect(externalOutputs).toEqual([undefined, "step 1/2", "step 2/2", "step 2/2"])
+          expect(externalOutputs).toEqual([undefined, "step 1/2", "step 2/2", undefined])
         }),
       ),
-  )
-
-  it.live("reconnects before session/new without OPENCODE_ACP_CODEMODE_BRIDGE when peer lacks HTTP MCP", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const dir = (yield* tmpdirScoped()).path
-        const logPath = `${dir}/rpc-log.jsonl`
-        const agentPath = `${dir}/no-http-acp-agent.mjs`
-        yield* Effect.promise(() =>
-          Bun.write(
-            agentPath,
-            `
-import { appendFileSync } from "node:fs";
-import readline from "node:readline";
-const logPath = process.env.TEST_RPC_LOG;
-const marker = process.env.OPENCODE_ACP_CODEMODE_BRIDGE ?? null;
-const rl = readline.createInterface({ input: process.stdin });
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ method: msg.method, marker, params: msg.params }) + "\\n");
-  if (msg.method === "initialize") {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: "2.0",
-      id: msg.id,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { mcpCapabilities: { http: false } },
-      },
-    }) + "\\n");
-    return;
-  }
-  if (msg.method === "session/new") {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: "2.0",
-      id: msg.id,
-      result: { sessionId: "sess_no_http_1" },
-    }) + "\\n");
-    return;
-  }
-});
-`,
-          ),
-        )
-
-        const peer = yield* Effect.promise(() =>
-          connect(
-            [process.execPath, agentPath],
-            dir,
-            { sessionUpdate() {}, async requestPermission() { return { outcome: { outcome: "cancelled" } } } },
-            new AbortController().signal,
-            undefined,
-            [
-              {
-                type: "http",
-                name: "opencode-12345678",
-                url: "http://127.0.0.1:9/mcp",
-                headers: [],
-              },
-            ],
-            AcpToolBridge.applyCodeModeBridgeEnv({ ...process.env, TEST_RPC_LOG: logPath }, true),
-          ),
-        )
-        try {
-          expect(peer.sessionId).toBe("sess_no_http_1")
-          expect(peer.mcpServers).toEqual([])
-        } finally {
-          yield* Effect.promise(() => peer.close())
-        }
-
-        const lines = (yield* Effect.promise(() => Bun.file(logPath).text()))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as { method: string; marker: string | null })
-        const inits = lines.filter((entry) => entry.method === "initialize")
-        const creates = lines.filter((entry) => entry.method === "session/new")
-        expect(inits.map((entry) => entry.marker)).toEqual(["1", null])
-        expect(creates).toHaveLength(1)
-        expect(creates[0]?.marker).toBeNull()
-      }),
-    ),
-  )
-
-  it.live("strips inherited OPENCODE_ACP_CODEMODE_BRIDGE when execute is removed across turns", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const dir = (yield* tmpdirScoped()).path
-        const connectEnvs: Array<NodeJS.ProcessEnv | undefined> = []
-        let allowExecute = true
-        const previous = process.env[AcpToolBridge.CODEMODE_BRIDGE_ENV]
-        process.env[AcpToolBridge.CODEMODE_BRIDGE_ENV] = "1"
-        try {
-          const descriptor: AcpBackend.Descriptor = {
-            id: providerID,
-            providerID,
-            name: "Fake ACP",
-            command: ["fake-acp"],
-            bridgeToolMeta: antigravityBackend.bridgeToolMeta,
-            resolve: (available, ref) => {
-              const found = available.find((item) => item.providerID === ref.providerID && item.id === ref.id)
-              if (!found) return undefined
-              return { model: ref, modelID: ref.id }
-            },
-            loadTools: async () => antigravityTools,
-            connect: async (_command, _cwd, client, _signal, _resume, mcpServers, env) => {
-              connectEnvs.push(env)
-              const sessionId = `acp_toggle_${connectEnvs.length}`
-              let markClosed!: () => void
-              const closed = new Promise<void>((resolve) => {
-                markClosed = resolve
-              })
-              return {
-                sessionId,
-                image: false,
-                mcpServers: (mcpServers ?? []).map((server) => server.name),
-                closed,
-                select: async () => {},
-                prompt: async (_blocks, onWrite) => {
-                  onWrite?.()
-                  client.sessionUpdate({
-                    sessionId,
-                    update: {
-                      sessionUpdate: "agent_message_chunk",
-                      messageId: `msg_${connectEnvs.length}`,
-                      content: { type: "text", text: "ok" },
-                    },
-                  })
-                  return { stopReason: "end_turn" }
-                },
-                cancel: async () => {},
-                close: async () => {
-                  markClosed()
-                },
-              }
-            },
-          }
-
-          const runtime = makeRuntime(dir, descriptor)
-          yield* Effect.gen(function* () {
-            const instances = yield* Instance.Service
-            const sessions = yield* Session.Service
-            const session = yield* sessions.create({
-              location: { directory: AbsolutePath.make(dir) },
-              title: "Toggle Code Mode",
-              agent: Agent.ID.make("build"),
-              model: acpModel,
-            })
-
-            yield* instances.provide(session)(
-              Effect.gen(function* () {
-                const plugins = yield* Plugin.Service
-                yield* plugins.awaitActivation
-                const providers = yield* Provider.Service
-                yield* providers.transform((editor) => {
-                  editor.add({
-                    info: { id: providerID, name: "Fake ACP", activation: "enabled", package: "" },
-                    models: [Model.Info.default(providerID, modelID)],
-                  })
-                })
-                const tools = yield* Tool.Service
-                yield* tools.transform((editor) => {
-                  editor.namespace({ name: "demo", description: "Demo tools" })
-                  editor.add({
-                    name: "ping",
-                    description: "Ping",
-                    options: { namespace: "demo", codemode: true },
-                    input: Schema.Struct({}),
-                    output: Schema.String,
-                    execute: () => Effect.succeed({ output: "pong" }),
-                  })
-                })
-                const hooks = yield* PluginHooks.Service
-                yield* hooks.register("session", "context", (event) =>
-                  Effect.sync(() => {
-                    if (!allowExecute) delete event.tools.execute
-                  }),
-                )
-              }),
-            )
-
-            // Turn 1: execute bridged -> marker is "1"
-            yield* sessions.prompt({ sessionID: session.id, text: "turn 1" })
-            yield* sessions.wait(session.id)
-
-            // Turn 2: execute removed by context hook -> reconnects and strips inherited marker
-            allowExecute = false
-            yield* sessions.prompt({ sessionID: session.id, text: "turn 2" })
-            yield* sessions.wait(session.id)
-          }).pipe(Effect.provide(runtime))
-
-          expect(connectEnvs).toHaveLength(2)
-          expect(connectEnvs[0]?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBe("1")
-          expect(connectEnvs[1]?.[AcpToolBridge.CODEMODE_BRIDGE_ENV]).toBeUndefined()
-        } finally {
-          if (previous === undefined) delete process.env[AcpToolBridge.CODEMODE_BRIDGE_ENV]
-          else process.env[AcpToolBridge.CODEMODE_BRIDGE_ENV] = previous
-        }
-      }),
-    ),
   )
 })

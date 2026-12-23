@@ -1,7 +1,6 @@
 import type { Client } from "@agentclientprotocol/sdk"
 import { Effect } from "effect"
 import type { AcpBackend } from "./backend.js"
-import { AcpToolBridge } from "./bridge.js"
 
 export interface Target {
   backend: AcpBackend.Descriptor
@@ -98,7 +97,7 @@ export const generateText = Effect.fn("SessionAcpTurn.generateText")(function* (
         active,
         undefined,
         undefined,
-        AcpToolBridge.applyCodeModeBridgeEnv(profile.env, false),
+        profile.env,
       )
       active.addEventListener("abort", abort, { once: true })
       active.throwIfAborted()

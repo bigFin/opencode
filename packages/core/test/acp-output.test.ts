@@ -204,6 +204,56 @@ describe("ACP output translation", () => {
     expect(progressEvents).toHaveLength(countAfterEnd)
   })
 
+  test("emits progress output only when content changes and caps oversized progress payloads", () => {
+    const outputs: Array<string | undefined> = []
+    const turn = output(
+      antigravityTools,
+      () => {},
+      async () => true,
+      (_id, _update, _input, _bridgeMetadata, outputText) => outputs.push(outputText),
+      new AbortController().signal,
+    )
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "ext-1",
+      name: "call_mcp_tool",
+      title: "External",
+      kind: "other",
+      status: "pending",
+      rawInput: { ServerName: "external", ToolName: "run", Arguments: {} },
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ext-1",
+      status: "in_progress",
+      content: [{ type: "content", content: { type: "text", text: "step 1/2" } }],
+    })
+    // Status-only update without content must not re-emit "step 1/2".
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ext-1",
+      status: "in_progress",
+    })
+    // Identical repeated content must not re-emit "step 1/2".
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ext-1",
+      status: "in_progress",
+      content: [{ type: "content", content: { type: "text", text: "step 1/2" } }],
+    })
+    // Oversized payload is capped with ellipsis.
+    const huge = "x".repeat(12_000)
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ext-1",
+      status: "in_progress",
+      content: [{ type: "content", content: { type: "text", text: huge } }],
+    })
+    expect(outputs.slice(0, 4)).toEqual([undefined, "step 1/2", undefined, undefined])
+    expect(outputs[4]?.length).toBe(8_192)
+    expect(outputs[4]?.endsWith("…")).toBe(true)
+  })
+
   test("keeps metadata for a bridged render page", async () => {
     const completed: Array<{ metadata?: Record<string, unknown> }> = []
     const turn = output(

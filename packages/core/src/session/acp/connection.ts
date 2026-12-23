@@ -1,6 +1,5 @@
 import type { Client, InitializeResponse, McpServer } from "@agentclientprotocol/sdk"
 import { execFile, spawn } from "node:child_process"
-import { AcpToolBridge } from "./bridge.js"
 import { realpathSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
@@ -274,13 +273,7 @@ export async function listSessions(
     requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
     sessionUpdate: async () => {},
   }
-  const { connection, rpc, interrupt, close } = await openProcess(
-    command,
-    cwd,
-    client,
-    signal,
-    AcpToolBridge.applyCodeModeBridgeEnv(options?.env, false),
-  )
+  const { connection, rpc, interrupt, close } = await openProcess(command, cwd, client, signal, options?.env)
   signal.addEventListener("abort", interrupt, { once: true })
   try {
     signal.throwIfAborted()
@@ -367,13 +360,7 @@ export async function forkSession(
     requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
     sessionUpdate: async () => {},
   }
-  const process = await openProcess(
-    command,
-    cwd,
-    client,
-    signal,
-    AcpToolBridge.applyCodeModeBridgeEnv(options.env, false),
-  ).catch((cause: unknown) => ({ cause }))
+  const process = await openProcess(command, cwd, client, signal, options.env).catch((cause: unknown) => ({ cause }))
   if ("cause" in process) return { status: "not-dispatched", cause: process.cause }
   const { pid, connection, rpc, interrupt, close } = process
   let dispatched = false
@@ -424,86 +411,73 @@ export async function connect(
   const { pid, connection, rpc, interrupt, close, reaped, promptWritten, pendingPermissions, permissionDrained } =
     await openProcess(command, cwd, client, signal, env)
   signal.addEventListener("abort", interrupt, { once: true })
-  let retryServers: readonly McpServer[] | undefined
   try {
     if (pid && resume?.onSpawn) await resume.onSpawn(pid)
     signal.throwIfAborted()
     const initialized = await rpc(connection.initialize({ protocolVersion: 1, clientCapabilities: {} }))
     if (initialized.protocolVersion !== 1) throw new Error("ACP agent does not support ACP protocol version 1")
+    const meta = sessionMeta?.(initialized)
     const mcpCaps = initialized.agentCapabilities?.mcpCapabilities
     const servers = (mcpServers ?? []).filter((server) => {
       if ("type" in server && server.type === "http") return mcpCaps?.http === true
       if ("type" in server && server.type === "sse") return mcpCaps?.sse === true
       return true
     })
-    const droppedHttpBridge =
-      env?.[AcpToolBridge.CODEMODE_BRIDGE_ENV] === "1" &&
-      (mcpServers ?? []).some(
-        (server) => "type" in server && server.type === "http" && AcpToolBridge.isServerName(server.name),
-      ) &&
-      !servers.some((server) => AcpToolBridge.isServerName(server.name))
-    if (droppedHttpBridge) {
-      await close()
-      signal.throwIfAborted()
-      retryServers = servers
-    } else {
-      const meta = sessionMeta?.(initialized)
-      const session = resume
-        ? {
-            ...(await rpc(
-              initialized.agentCapabilities?.sessionCapabilities?.resume
-                ? connection.resumeSession({
+    const session = resume
+      ? {
+          ...(await rpc(
+            initialized.agentCapabilities?.sessionCapabilities?.resume
+              ? connection.resumeSession({
+                  cwd,
+                  sessionId: resume.sessionId,
+                  mcpServers: servers,
+                  ...(meta ? { _meta: meta } : {}),
+                })
+              : initialized.agentCapabilities?.loadSession
+                ? connection.loadSession({
                     cwd,
                     sessionId: resume.sessionId,
                     mcpServers: servers,
                     ...(meta ? { _meta: meta } : {}),
                   })
-                : initialized.agentCapabilities?.loadSession
-                  ? connection.loadSession({
-                      cwd,
-                      sessionId: resume.sessionId,
-                      mcpServers: servers,
-                      ...(meta ? { _meta: meta } : {}),
-                    })
-                  : Promise.reject(new Error("ACP session cannot be restored: agent does not support resume or load")),
-            )),
-            sessionId: resume.sessionId,
-          }
-        : await rpc(connection.newSession({ cwd, mcpServers: servers, ...(meta ? { _meta: meta } : {}) }))
-      signal.throwIfAborted()
-      const sessionId = session.sessionId
-      return {
-        close,
-        reaped,
-        closed: Promise.race([connection.closed, reaped]),
-        session,
-        agentInfo: initialized.agentInfo,
-        agentCapabilities: initialized.agentCapabilities,
-        mcpServers: servers.map((server) => server.name),
-        image: initialized.agentCapabilities?.promptCapabilities?.image === true,
-        prompt: (prompt: Parameters<typeof connection.prompt>[0]["prompt"], written?: () => void) => {
-          promptWritten.push(written)
-          try {
-            return rpc(connection.prompt({ sessionId, prompt }))
-          } catch (error) {
-            promptWritten.pop()
-            throw error
-          }
-        },
-        permissionPending: () => pendingPermissions.size > 0,
-        onPermissionDrained: (listener: () => void) => {
-          permissionDrained.add(listener)
-          return () => {
-            permissionDrained.delete(listener)
-          }
-        },
-        cancel: () => rpc(connection.cancel({ sessionId })),
-        setConfig: (configId: string, value: string) =>
-          rpc(connection.setSessionConfigOption({ sessionId, configId, value })),
-        extension: (method: string, params: Record<string, unknown>) =>
-          rpc(connection.extMethod(method, { ...params, sessionId })),
-        sessionId,
-      }
+                : Promise.reject(new Error("ACP session cannot be restored: agent does not support resume or load")),
+          )),
+          sessionId: resume.sessionId,
+        }
+      : await rpc(connection.newSession({ cwd, mcpServers: servers, ...(meta ? { _meta: meta } : {}) }))
+    signal.throwIfAborted()
+    const sessionId = session.sessionId
+    return {
+      close,
+      reaped,
+      closed: Promise.race([connection.closed, reaped]),
+      session,
+      agentInfo: initialized.agentInfo,
+      agentCapabilities: initialized.agentCapabilities,
+      mcpServers: servers.map((server) => server.name),
+      image: initialized.agentCapabilities?.promptCapabilities?.image === true,
+      prompt: (prompt: Parameters<typeof connection.prompt>[0]["prompt"], written?: () => void) => {
+        promptWritten.push(written)
+        try {
+          return rpc(connection.prompt({ sessionId, prompt }))
+        } catch (error) {
+          promptWritten.pop()
+          throw error
+        }
+      },
+      permissionPending: () => pendingPermissions.size > 0,
+      onPermissionDrained: (listener: () => void) => {
+        permissionDrained.add(listener)
+        return () => {
+          permissionDrained.delete(listener)
+        }
+      },
+      cancel: () => rpc(connection.cancel({ sessionId })),
+      setConfig: (configId: string, value: string) =>
+        rpc(connection.setSessionConfigOption({ sessionId, configId, value })),
+      extension: (method: string, params: Record<string, unknown>) =>
+        rpc(connection.extMethod(method, { ...params, sessionId })),
+      sessionId,
     }
   } catch (cause) {
     await close()
@@ -517,14 +491,4 @@ export async function connect(
   } finally {
     signal.removeEventListener("abort", interrupt)
   }
-  return connect(
-    command,
-    cwd,
-    client,
-    signal,
-    resume,
-    retryServers,
-    AcpToolBridge.applyCodeModeBridgeEnv(env, false),
-    sessionMeta,
-  )
 }

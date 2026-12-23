@@ -18,7 +18,6 @@ import type { PermissionPolicy } from "../../permission/policy.js"
 import { antigravityBackend } from "../../plugin/provider/antigravity/backend.js"
 import { Provider } from "../../provider.js"
 import { unmappedTools, type ToolAdapter } from "./tool.js"
-import { AcpToolBridge } from "./bridge.js"
 
 export type Peer = Omit<
   Awaited<ReturnType<typeof connect>>,
@@ -120,27 +119,16 @@ function configuredProfileKey(providerID: Provider.ID, acp: ConfigProvider.Acp):
     .slice(0, 32)}`
 }
 
-export function mergeConfiguredAcpEnv(
-  acpEnv: Record<string, string> | undefined,
-  env?: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv | undefined {
-  if (!acpEnv) return env
-  const merged = { ...(env ?? process.env), ...acpEnv }
-  if (env !== undefined && env[AcpToolBridge.CODEMODE_BRIDGE_ENV] !== undefined) {
-    merged[AcpToolBridge.CODEMODE_BRIDGE_ENV] = env[AcpToolBridge.CODEMODE_BRIDGE_ENV]
-  } else {
-    delete merged[AcpToolBridge.CODEMODE_BRIDGE_ENV]
-  }
-  return merged
-}
-
 function configuredDescriptor(
   provider: Provider.Info | undefined,
   acp: ConfigProvider.Acp | undefined,
 ): Descriptor | undefined {
   if (!provider || !acp || provider.package !== "" || provider.activation === "disabled") return undefined
   const profileKey = configuredProfileKey(provider.id, acp)
-  const mergeEnv = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined => mergeConfiguredAcpEnv(acp.env, env)
+  const mergeEnv = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined => {
+    if (!acp.env) return env
+    return { ...(env ?? process.env), ...acp.env }
+  }
   return {
     id: provider.id,
     name: provider.name,

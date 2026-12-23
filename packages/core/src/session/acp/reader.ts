@@ -1,7 +1,6 @@
 import { AcpHistoryEntry, type AcpHistorySnapshot } from "@opencode/schema/acp-history"
 import { Schema } from "effect"
 import { canonicalPath, shutdownProcess, spawnProcess } from "#acp-connection"
-import { AcpToolBridge } from "./bridge.js"
 import type { AcpBackend } from "./backend.js"
 import { isFramingBlock } from "./history.js"
 import type { ExternalBinding } from "./mapping.js"
@@ -114,12 +113,7 @@ export async function readHistory(options: {
   readonly signal: AbortSignal
 }): Promise<AcpHistorySnapshot | null> {
   const { backend, binding, account, accountContext, signal } = options
-  const { child, exited, reaped, stop } = spawnProcess(
-    backend.command,
-    binding.cwd,
-    signal,
-    AcpToolBridge.applyCodeModeBridgeEnv(account?.env, false),
-  )
+  const { child, exited, reaped, stop } = spawnProcess(backend.command, binding.cwd, signal, account?.env)
   const staged = stage()
   const send = (id: number, method: string, params: object) => {
     signal.throwIfAborted()

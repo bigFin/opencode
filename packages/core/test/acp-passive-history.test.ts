@@ -39,7 +39,6 @@ import fs from "node:fs"
 import readline from "node:readline"
 const encode = frame => JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n"
 const write = frame => process.stdout.write(encode(frame))
-if (process.env.OPENCODE_ACP_CODEMODE_BRIDGE !== undefined) throw Error("Unexpected Code Mode bridge marker")
 const mode = process.env.MODE
 const status = {method: "auth/status_update", params: {status: "ready"}}
 const fragment = encode(mode === "early-update" ? {method: "session/update", params: {
@@ -152,7 +151,7 @@ const fixture = Effect.gen(function* () {
     resolve: () => ({}),
     resolveAccount: () => ({
       key: state.account,
-      env: { ...process.env, OPENCODE_ACP_CODEMODE_BRIDGE: "1", MODE: state.mode },
+      env: { ...process.env, MODE: state.mode },
     }),
     listSessions: async (_command, _cwd, _signal, options) =>
       options?.cursor === "page-2"
