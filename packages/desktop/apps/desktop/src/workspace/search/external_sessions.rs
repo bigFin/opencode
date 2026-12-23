@@ -525,6 +525,19 @@ impl App {
             && self.step_external(Event::Invalidate(server), &mut Tx::default())
     }
 
+    pub(crate) fn external_providers_updated(&mut self, server: &ServerKey, tx: &mut Tx) -> bool {
+        let ext = self.kernel.slots.untracked(&EXTERNAL_SESSIONS);
+        let cold_empty = ext.enabled
+            && ext.state.scope().is_some_and(|scope| &scope.server == server)
+            && matches!(&ext.state, State::Ready { data, .. } if data.backends.is_empty() && !data.discovering());
+        if !cold_empty {
+            return false;
+        }
+        self.invalidate_external_sessions(server);
+        self.poll_external_sessions(tx);
+        true
+    }
+
     pub(crate) fn external_config_updated(&mut self, server: &ServerKey, directory: Option<&str>, tx: &mut Tx) -> bool {
         use opencode_servers::home::same_directory_key;
         if let Some(dir) = directory.filter(|d| !d.trim().is_empty())

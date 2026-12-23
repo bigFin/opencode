@@ -57,6 +57,9 @@ impl App {
                     changed = true;
                 }
             }
+            if ty == "provider.updated" {
+                changed |= self.external_providers_updated(&server, tx.as_deref_mut().unwrap_or(&mut Tx::default()));
+            }
             if ty == "agent.updated" {
                 self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(
                     &server,
